@@ -3,6 +3,12 @@
 All notable changes to ToshLLM are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Fixed
+
+- **The engine builds from source with a macOS 12 or 13 SDK.** Contributed by [graydini](https://github.com/graydini) in [#149](https://github.com/engeldlgado/toshllm/pull/149).
+
 ## [0.88.2] - 2026-11-26
 
 ### Added
