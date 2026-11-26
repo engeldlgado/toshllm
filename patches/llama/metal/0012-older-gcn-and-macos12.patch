@@ -276,7 +276,7 @@ index 15884d8d4..efa8c5b2d 100644
      int gpu_family;
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 314e637d3..82ddadb1a 100644
+index 314e637d3..4b9dc471a 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -1274,18 +1274,23 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
@@ -303,7 +303,7 @@ index 314e637d3..82ddadb1a 100644
                  // wave64 GPUs (AMD GCN/Vega): the 32-wide simdgroup reduction and mat-vec
                  // kernels corrupt output, so route them to the CPU; only the wave-agnostic
                  // manual mul_mm below runs on the GPU. Gated off for wave32 (Apple/RDNA).
-@@ -1295,17 +1300,75 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1295,17 +1300,79 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                      ![dev->mtl_device supportsFamily:MTLGPUFamilyApple1] &&
                      TOSH_ENV("GGML_METAL_WAVE64_UNSAFE") == NULL;
                  if (is_wave64) {
@@ -327,6 +327,9 @@ index 314e637d3..82ddadb1a 100644
 +                    bool known    = false;
 +                    char how[64]  = "unknown";
 +
++                    // the architecture property is declared only from the macOS 14 SDK on, so an
++                    // older SDK fails to compile it even behind @available and uses the name below
++#if defined(MAC_OS_VERSION_14_0) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_14_0
 +                    if (@available(macOS 14.0, *)) {
 +                        const char * arch = dev->mtl_device.architecture.name.UTF8String;
 +                        int gfx = 0;
@@ -336,6 +339,7 @@ index 314e637d3..82ddadb1a 100644
 +                            snprintf(how, sizeof(how), "%s", arch);
 +                        }
 +                    }
++#endif
 +                    if (!known) {
 +                        const char * name = dev->mtl_device.name.UTF8String;
 +                        tolerant = name != NULL &&
@@ -379,7 +383,7 @@ index 314e637d3..82ddadb1a 100644
  
                  dev->props.has_simdgroup_mm = [dev->mtl_device supportsFamily:MTLGPUFamilyApple7];
  
-@@ -1875,24 +1938,49 @@ static bool ggml_metal_type_is_ternary(enum ggml_type t) {
+@@ -1875,24 +1942,49 @@ static bool ggml_metal_type_is_ternary(enum ggml_type t) {
  
  bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_tensor * op) {
      const bool has_simdgroup_mm        = dev->props.has_simdgroup_mm;
