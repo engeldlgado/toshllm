@@ -1,8 +1,8 @@
 diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
-index 1e3e510eb..c5e774e43 100644
+index 1e3e510eb..9f7c26957 100644
 --- a/common/tosh-plan.cpp
 +++ b/common/tosh-plan.cpp
-@@ -64,16 +64,20 @@ struct moe_info {
+@@ -64,16 +64,21 @@ struct moe_info {
      // the RAM cache keeps one pool per expert size and each must hold a whole layer
      double warm_floor_mib = 0;
      // sliding-window cache of one sequence per cache element size: what a context checkpoint holds
@@ -15,6 +15,7 @@ index 1e3e510eb..c5e774e43 100644
 +    // and measured slower than the classic split
 +    bool   looped    = false;
 +    int    loop_start = 0, loop_end = 0; // the layers the passes repeat
++    bool   gated     = false;   // mixed execution reads each layer's bank through its gate (or fused gate/up)
      std::string error;          // the model's metadata could not be read completely
  };
  
@@ -23,7 +24,7 @@ index 1e3e510eb..c5e774e43 100644
      double wired_mib      = 0;
      double wire_limit_mib = 0;
      double available_mib  = 0;   // what the system can hand out now without compressing or swapping
-@@ -125,16 +129,21 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
+@@ -125,16 +130,21 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
          return id < 0 ? 0 : (int) gguf_get_val_u32(g, id);
      };
      const int64_t aid = gguf_find_key(g, "general.architecture");
@@ -45,7 +46,25 @@ index 1e3e510eb..c5e774e43 100644
          const int64_t pid = gguf_find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
          const int kl = u32_or(arch + ".attention.key_length_swa", u32_or(arch + ".attention.key_length", 128));
          const int vl = u32_or(arch + ".attention.value_length_swa", u32_or(arch + ".attention.value_length", 128));
-@@ -347,16 +356,31 @@ std::list<std::string> & pattern_store() {
+@@ -214,16 +224,17 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
+                 mi.lazy_mib += mib;
+             }
+             std::smatch m;
+             if (!std::regex_match(name, m, bank)) {
+                 continue;
+             }
+             mi.bank_mib += mib;
+             mi.max_tensor_mib = std::max(mi.max_tensor_mib, mib);
++            if (m.str(2) == "gate" || m.str(2) == "gate_up") mi.gated = true;
+             const int il = std::stoi(m[1]);
+             if (il >= 0 && il < (int) layer_mib.size()) {
+                 layer_mib[il] += mib;
+                 if (check_gate_up) {
+                     const std::string kind = m[2];
+                     auto & p = pair_info[il];
+                     if (kind == "gate_up") {
+                         p.has_fused = true;
+@@ -347,16 +358,31 @@ std::list<std::string> & pattern_store() {
      return s;
  }
  
@@ -77,7 +96,7 @@ index 1e3e510eb..c5e774e43 100644
      // repacked weights are not host memory the executor or the scheduler's uploads can read
      mp.use_extra_bufts = !(experts_on_host || ncmoe > 0) && mp.use_extra_bufts;
      std::vector<llama_model_tensor_buft_override> ov;
-@@ -666,21 +690,22 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -666,21 +692,26 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
          return false;
      }
      if (getenv("TOSH_DMOE_CACHE_MIB") != nullptr || getenv("TOSH_DMOE_RESIDENCY") != nullptr) {
@@ -92,7 +111,11 @@ index 1e3e510eb..c5e774e43 100644
  
      tosh_plan p;
      const moe_info mi = read_moe_info(params.model.path.c_str(), params.lazy_mode);
-+    if (mi.looped) no_dmoe = true;
++    // a model mixed execution cannot run is planned as under auto, even when it was asked for
++    if (mi.looped || !mi.gated) {
++        no_dmoe = true;
++        if (force == "dmoe") force.clear();
++    }
      p.n_split = mi.n_split; p.model_mib = mi.total_mib; p.warm_floor_mib = mi.warm_floor_mib;
      if (!mi.error.empty()) {
          p.state = TOSH_PLAN_UNSUPPORTED; p.mode = "none";
@@ -101,7 +124,7 @@ index 1e3e510eb..c5e774e43 100644
          p.limits = { "SPLIT_GGUF_METADATA_ERROR", "NO_SAFE_FALLBACK" };
          p.reason = mi.error;
          plan_emit(p);
-@@ -732,25 +757,30 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -732,25 +763,30 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
      const int ubs[3] = { 512, 1024, 2048 };
      const int ub_full = params.n_ubatch;
      probe dm[4][4];
@@ -132,7 +155,7 @@ index 1e3e510eb..c5e774e43 100644
          return false;
      }
      // every weight the probe left in host memory besides the bank and what is read lazily
-@@ -854,17 +884,19 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -854,17 +890,19 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
                 why.find("LOCK_LIMIT") != std::string::npos ? "WIRE_LIMIT" :
                 why.find("STRUCTURAL_WARM") != std::string::npos ? "STRUCTURAL_WARM_TOO_SMALL" :
                 why.find("COVERAGE") != std::string::npos ? "COVERAGE_TOO_LOW" :
@@ -153,7 +176,7 @@ index 1e3e510eb..c5e774e43 100644
              c.valid  = pr.ok && c.free_mib >= R;
              c.need_vram_mib = c.private_mib + R; c.need_host_mib = host_engine;
              c.reason = !pr.ok ? "probe failed" : c.valid ? "fits with the reserve" :
-@@ -896,26 +928,37 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -896,26 +934,37 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
                  c.reason = !pr.ok ? "probe failed" : !host_reason.empty() ? host_reason :
                             c.valid ? (dmoe_block.empty() ? "context and reserve kept" :
                                        string_format("context and reserve kept, %.1f GiB of the bank in RAM", bounded_warm/1024)) :
@@ -197,7 +220,7 @@ index 1e3e510eb..c5e774e43 100644
              c.need_host_mib = c.valid ? host_legacy : mi.bank_mib + p.host_weights_mib + 1024.0;
              const bool host_ok = runtime ? p.host_pressure != "CRITICAL" && host_legacy <= p.effective_mib :
                                   hi.available_mib <= 0 || host_legacy + HOST_MARGIN_MIB <= hi.available_mib;
-@@ -1268,18 +1311,19 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -1268,18 +1317,19 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
              }
          }
  #ifdef TOSH_ENABLE_DYNAMIC_MOE
@@ -422,10 +445,10 @@ index c7495d320..a7e0b7603 100644
      {LLM_TENSOR_ATTN_K_CONV,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_SSM_CONV}},
      {LLM_TENSOR_ATTN_V_CONV,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_SSM_CONV}},
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 190a2e936..d7b26364b 100644
+index d5ad3fc1e..4cfa7c2b9 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -3295,16 +3295,28 @@ ggml_status llama_context::graph_compute(
+@@ -3324,16 +3324,28 @@ ggml_status llama_context::graph_compute(
      }
  
      // set the number of threads for all the backends
@@ -454,7 +477,7 @@ index 190a2e936..d7b26364b 100644
  
      // fprintf(stderr, "splits: %d\n", ggml_backend_sched_get_n_splits(sched));
  
-@@ -3347,16 +3359,20 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+@@ -3376,16 +3388,20 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
          for (int64_t i1 = 0; i1 < ids->ne[1]; i1++) {
              for (int64_t i0 = 0; i0 < ids->ne[0]; i0++) {
                  const int32_t id = st.ids_data[i1*ids->nb[1]/sizeof(int32_t) + i0*ids->nb[0]/sizeof(int32_t)];
@@ -524,7 +547,7 @@ index 9f3b5d487..4f058a277 100644
      // graph size is the same as the previously scheduled one (unexpected) or different
      int32_t n_reallocs_same = 0;
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 716aabb92..595fd4088 100644
+index 8f70a1763..6aa4d81c1 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -2542,29 +2542,54 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
@@ -587,7 +610,7 @@ index 716aabb92..595fd4088 100644
      if (dmoe_bank != nullptr && dmoe == nullptr && n_tokens > TOSH_DMOE_MAX_TOKENS && llama_tosh_dmoe_observe_prefill()) {
          ggml_build_forward_expand(gf, ggml_tosh_dmoe_observe(ctx0, selected_experts, il));
      }
-@@ -4828,22 +4853,31 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -4829,22 +4854,31 @@ ggml_tensor * llm_graph_context::build_attn(
      const auto & attn_mask = is_swa ? inp_attn->self_attn_mask_swa : inp_attn->self_attn_mask;
  
      // TODO: support kv_rows - fill the distances over the kv_rows cell lists and pass the rows to build_attn_mha,

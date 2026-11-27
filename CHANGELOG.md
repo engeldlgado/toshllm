@@ -10,6 +10,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **The engine builds from source with a macOS 12 or 13 SDK.** Contributed by [graydini](https://github.com/graydini) in [#149](https://github.com/engeldlgado/toshllm/pull/149).
 - **Chat: a finite reasoning effort leaves room for the answer,** so High no longer spends the whole reply limit thinking, and a turn that ends with no visible text asks once more for the answer, without reasoning or tools, instead of ending on a notice. Minimal shows its 128-token budget. Contributed by [andruwa13](https://github.com/andruwa13) in [#194](https://github.com/engeldlgado/toshllm/pull/194).
 - **LLMs: under the automatic memory plan, saved conversation caches keep a folder of their own (#200),** apart from the one for hand-picked cache types, and the log header shows the flash attention value the engine was given.
+- **LLMs: Dynamic MoE is no longer planned for a model whose experts have no gate, such as Nemotron-H (#195),** which failed at start with "no expert bank". When Dynamic MoE is chosen by hand for one of those, or for a looped model like Inkling 2, the plan falls back to what Auto would pick instead of finding no configuration.
 
 ## [0.88.2] - 2026-11-26
 
