@@ -247,21 +247,21 @@ struct ServerSettings {
     /// Directory where one server's per-conversation KV slot files live. Namespaced
     /// by port so independent servers don't overwrite each other's slot 0 / prefix
     /// files in a shared folder.
-    static func slotCacheDir(port: Int) -> URL {
-        let dir = AppSupport.directory.appendingPathComponent("slots/\(port)/\(slotKVSignature())")
+    static func slotCacheDir(port: Int, settings: ServerSettings? = nil) -> URL {
+        let signature = (settings ?? fromDefaults()).slotKVSignature
+        let dir = AppSupport.directory.appendingPathComponent("slots/\(port)/\(signature)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
     /// A slot only restores into an identical KV layout; separate folders per type
-    /// turn a quant change into a cold prefill instead of a failed restore.
-    private static func slotKVSignature() -> String {
-        let d = UserDefaults.standard
+    /// turn a quant change into a cold prefill instead of a failed restore. The memory
+    /// plan picks its own types, so its slots get a folder apart from the pickers'.
+    private var slotKVSignature: String {
+        let kv = usesAutoPlan ? "auto"
+            : "\(Self.sanitizedKV(launchKV.k, default: "f16"))-\(Self.sanitizedKV(launchKV.v, default: "f16"))"
         // a slot holding media only restores with a projector loaded, so vision state splits it too
-        let vision = d.object(forKey: SettingsKeys.loadVision) as? Bool ?? true
-        return "\(sanitizedKV(d.string(forKey: SettingsKeys.cacheTypeK), default: "f16"))"
-             + "-\(sanitizedKV(d.string(forKey: SettingsKeys.cacheTypeV), default: "f16"))"
-             + (vision ? "-v" : "")
+        return kv + (loadVision ? "-v" : "")
     }
 
     /// Slot directory of the primary server (the one the native chat talks to).
@@ -291,9 +291,7 @@ struct ServerSettings {
 
     var arguments: [String] {
         if routerMode { return routerArguments }
-        // Quantized KV requires FA, so it stays forced. Elsewhere the AMD kernel rides
-        // on "auto": an explicit "1" would drop uncovered models to the CPU fallback.
-        let faValue = kvNeedsFlashAttention ? "1" : (effectiveFaAmd ? "auto" : flashAttn)
+        let faValue = launchFlashAttn
         var args = [
             "-m", modelPath,
             "-ngl", nglArgument,
@@ -357,7 +355,7 @@ struct ServerSettings {
         if uiMcpProxy { args.append("--ui-mcp-proxy") }
         args += unauthenticatedToolsArguments(toolsEnabled: agentToolsEnabled || !sympyArguments.isEmpty || uiMcpProxy)
         if persistCache && effectiveFaAmd {
-            args += ["--slot-save-path", Self.slotCacheDir(port: port).path]
+            args += ["--slot-save-path", Self.slotCacheDir(port: port, settings: self).path]
         }
         if reasoningInline { args += ["--reasoning-format", "none"] }
         if let kwargs = defaultTemplateKwargs { args += ["--chat-template-kwargs", kwargs] }
@@ -537,7 +535,7 @@ struct ServerSettings {
             if isSplitting { lines.append("split-mode = \(effectiveSplitMode)") }
             if persistCache && effectiveFaAmd {
                 // the engine rejects a slot path that isn't an existing directory
-                let slotDir = Self.slotCacheDir(port: port).appendingPathComponent(alias)
+                let slotDir = Self.slotCacheDir(port: port, settings: self).appendingPathComponent(alias)
                 try? FileManager.default.createDirectory(at: slotDir, withIntermediateDirectories: true)
                 lines.append("slot-save-path = \(slotDir.path)")
             }
@@ -1070,6 +1068,12 @@ struct ServerSettings {
     var kvNeedsFlashAttention: Bool {
         // the plan may pick a quantized cache, and it was measured with flash attention on
         usesAutoPlan || launchKV.k != "f16" || launchKV.v != "f16"
+    }
+
+    /// Quantized KV requires FA, so it stays forced. Elsewhere the AMD kernel rides
+    /// on "auto": an explicit "1" would drop uncovered models to the CPU fallback.
+    var launchFlashAttn: String {
+        kvNeedsFlashAttention ? "1" : (effectiveFaAmd ? "auto" : flashAttn)
     }
 
     /// The user's AMD Flash-Attention choice. Quantized KV may still force
@@ -2162,7 +2166,7 @@ final class ServerController: ObservableObject {
          GPUs detected:
         \(gpus.isEmpty ? "    (none)" : gpus)
          GPU select: \(gpuSel) | force-VRAM-buffers: \(env["GGML_METAL_SHARED_BUFFERS_DISABLE"] == "1" ? "yes" : "no")
-         settings: ngl=\(settings.nglArgument) \(moeLine) ctx=\(settings.ctx) fa=\(settings.flashAttn)\(kvLine) cacheRAM=\(settings.cacheRAM)
+         settings: ngl=\(settings.nglArgument) \(moeLine) ctx=\(settings.ctx) fa=\(settings.launchFlashAttn)\(kvLine) cacheRAM=\(settings.cacheRAM)
          dflash : \(settings.routerMode ? "per-model router plan" : settings.dflashPlanSummary)
          env: \(envLine)
          args: \(redact(settings.arguments).joined(separator: " "))

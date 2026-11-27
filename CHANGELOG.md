@@ -8,6 +8,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - **The engine builds from source with a macOS 12 or 13 SDK.** Contributed by [graydini](https://github.com/graydini) in [#149](https://github.com/engeldlgado/toshllm/pull/149).
+- **Chat: a finite reasoning effort leaves room for the answer,** so High no longer spends the whole reply limit thinking, and a turn that ends with no visible text asks once more for the answer, without reasoning or tools, instead of ending on a notice. Minimal shows its 128-token budget. Contributed by [andruwa13](https://github.com/andruwa13) in [#194](https://github.com/engeldlgado/toshllm/pull/194).
+- **LLMs: under the automatic memory plan, saved conversation caches keep a folder of their own (#200),** apart from the one for hand-picked cache types, and the log header shows the flash attention value the engine was given.
 
 ## [0.88.2] - 2026-11-26
 
