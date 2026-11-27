@@ -1024,10 +1024,8 @@ final class ChatStore: ObservableObject {
 
         // Reasoning off can come from the toggle or a typed /no_think; a typed
         // switch overrides the toggle for this turn.
-        // Single-shot finalization rounds disable thinking so they emit a visible answer.
         var reasoningOff = !thinking || sampling.reasoningEffort == "off"
-        if agentRun?.finalizing != true,
-           let last = history.lastIndex(where: { ($0["role"] as? String) == "user" }) {
+        if let last = history.lastIndex(where: { ($0["role"] as? String) == "user" }) {
             let typed = Self.messageText(history[last]["content"])
             if typed.contains("/no_think") { reasoningOff = true }
             else if typed.contains("/think") { reasoningOff = false }

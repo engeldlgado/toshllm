@@ -104,7 +104,7 @@ final class ChatCapabilityTests: XCTestCase {
         XCTAssertEqual(ChatStore.clampedReasoningBudget(for: "medium", maxTokens: 8_192), 2_048)
         XCTAssertEqual(ChatStore.clampedReasoningBudget(for: "low", maxTokens: 8_192), 512)
         XCTAssertEqual(ChatStore.clampedReasoningBudget(for: "minimal", maxTokens: 8_192), 128)
-        // Small T9-like turn budgets still leave room for visible output.
+        // Small turn budgets still leave room for visible output.
         XCTAssertEqual(ChatStore.clampedReasoningBudget(for: "high", maxTokens: 4_096), 3_328)
         XCTAssertEqual(ChatStore.clampedReasoningBudget(for: "high", maxTokens: 512), 256)
         // Open/off levels remain nil.
