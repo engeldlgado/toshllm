@@ -1,0 +1,107 @@
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index f9bcff0d..6a214fdc 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -10697,16 +10697,82 @@ struct test_falcon : public test_llm {
+         return cur;
+     }
+ };
+ 
+ 
+ // ###########################################
+ // ## Section 3: GGML Op Test Instantiation ##
+ // ###########################################
++// PTQ1_0 packs five trits into every byte of qs and four into every byte of qh, and the wave64
++// tile decodes one byte at a time, so the unit that can be wrong is a single byte: 256 values, at
++// each of the 26 byte positions, in both blocks of a 256-element row. One byte per weight row, a
++// scale of one and an identity activation over all 256 elements turn every one of those
++// combinations into a row whose whole 256-element decode the tile and the scalar path have to
++// agree on, element by element. The activation has to span both blocks or the rows whose byte sits
++// in the second one only ever multiply zeros. The values are ternary and the scale is 1, so one
++// wrong trit is a whole unit of error - which is why the tolerance below is looser than nothing and
++// far tighter than the one this case inherits.
++struct test_mul_mat_trit_bytes : public test_mul_mat {
++    static constexpr int64_t n_pos   = 26; // qs[24], then qh[2]: the bytes that precede d
++    static constexpr int64_t n_block = 2;  // a 256-element row is two PTQ1_0 blocks
++    static constexpr int64_t n_rows  = n_block*n_pos*256;
++
++    test_mul_mat_trit_bytes()
++        : test_mul_mat(GGML_TYPE_PTQ1_0, GGML_TYPE_F32, n_rows, 256, 256, {1, 1}, {1, 1}) {}
++
++    // one wrong trit is 1/1.7e6 of this case's energy, so the inherited 5e-4 would let hundreds of
++    // them through; at 1e-7 a single one fails
++    double max_nmse_err() override {
++        return 1e-7;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        // deliberately not test_case::initialize_tensors(): it would generate and quantise
++        // n_rows*256 random values that the two loops below overwrite in full
++        ggml_tensor * a = nullptr;
++        ggml_tensor * b = nullptr;
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            if (strcmp(t->name, "a") == 0) {
++                a = t;
++            }
++            if (strcmp(t->name, "b") == 0) {
++                b = t;
++            }
++        }
++        GGML_ASSERT(a != nullptr && b != nullptr);
++        GGML_ASSERT(a->type == GGML_TYPE_PTQ1_0 && b->type == GGML_TYPE_F32);
++        GGML_ASSERT(a->ne[0] == 256 && a->ne[1] == n_rows);
++        GGML_ASSERT(b->ne[0] == 256 && b->ne[1] == 256);
++
++        const int64_t blk_bytes = a->nb[1] / (a->ne[0] / 128); // 28 B: qs[24], qh[2], d
++        GGML_ASSERT(blk_bytes == 28);
++
++        ggml_fp16_t one = {};
++        const float scale = 1.0f;
++        ggml_fp32_to_fp16_row(&scale, &one, 1);
++
++        std::vector<uint8_t> weights(ggml_nbytes(a), 0);
++        for (int64_t r = 0; r < a->ne[1]; ++r) {
++            const int64_t blk_i = r / (n_pos*256);
++            const int64_t pos   = (r / 256) % n_pos;
++            uint8_t * blk = weights.data() + r*a->nb[1] + blk_i*blk_bytes;
++            blk[pos] = (uint8_t) (r % 256);              // qs[0..23] then qh[0..1]
++            memcpy(blk + 26, &one, sizeof(one));         // the scale goes last
++        }
++        ggml_backend_tensor_set(a, weights.data(), 0, weights.size());
++
++        std::vector<float> acts(ggml_nelements(b), 0.0f);
++        for (int64_t c = 0; c < b->ne[1]; ++c) {
++            acts[c + b->ne[0]*c] = 1.0f;
++        }
++        ggml_backend_tensor_set(b, acts.data(), 0, acts.size()*sizeof(float));
++    }
++};
++
+ static const ggml_type all_types[] = {
+     GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16,
+     GGML_TYPE_Q4_0, GGML_TYPE_Q4_1,
+     GGML_TYPE_Q5_0, GGML_TYPE_Q5_1,
+     GGML_TYPE_Q8_0,
+     GGML_TYPE_Q1_0,
+     GGML_TYPE_Q2_0,
+     GGML_TYPE_PQ2_0, GGML_TYPE_PTQ1_0,
+@@ -12361,16 +12427,19 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         const int64_t k_v  = 256 + blck;
+         const size_t off_a = ggml_row_size(type_a, k_v) - ggml_row_size(type_a, 256);
+         test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 64, 64, 256, {1, 1}, {1, 1}, {0, 1, 2, 3}, k_v, 1, false, 0, 0, off_a));
+     }
+ 
+     // PTQ1_0 with 2-byte batch padding (nb[2] % 4 == 2) exercises the % 4 stride guard fallback
+     test_cases.emplace_back(new test_mul_mat_ptq1_pad());
+ 
++    // every value of every packed byte the tile decodes, in both blocks of a row
++    test_cases.emplace_back(new test_mul_mat_trit_bytes());
++
+     // Test IQP panel path for all grid IQ types
+     for (ggml_type type_a : {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS,
+                              GGML_TYPE_IQ3_S, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M, GGML_TYPE_IQ4_XS}) {
+         test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 16, 10, 256, {1, 1}, {1, 1}));
+     }
+ #else
+     // m = a rows
+     // n = b rows

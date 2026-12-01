@@ -1,0 +1,105 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index c4d28cf8..3a644108 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1694,16 +1694,33 @@ const char * ggml_metal_device_id_token(enum ggml_metal_device_id id) {
+     for (size_t i = 0; i < sizeof(k_metal_devices)/sizeof(k_metal_devices[0]); ++i) {
+         if (k_metal_devices[i].id == id) {
+             return k_metal_devices[i].token;
+         }
+     }
+     return "GGML_METAL_DEVICE_GENERIC";
+ }
+ 
++// strstr finds a prefix, so "Radeon RX 550" also matches the RDNA "Radeon RX 5500 XT" and
++// "Radeon Pro 5700 XT". A model number is followed by the end of the name, a space, an X suffix
++// or any other non-digit, never by another digit, so every lookup here goes through this.
++static bool ggml_metal_name_has_model(const char * name, const char * model) {
++    if (name == NULL || model == NULL) {
++        return false;
++    }
++    const size_t len = strlen(model);
++    for (const char * p = strstr(name, model); p != NULL; p = strstr(p + 1, model)) {
++        const char c = p[len];
++        if (c < '0' || c > '9') {
++            return true;
++        }
++    }
++    return false;
++}
++
+ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+     ggml_metal_device_t dev = calloc(1, sizeof(struct ggml_metal_device));
+ 
+     assert(dev != NULL);
+ 
+     @autoreleasepool {
+         if (dev->mtl_device == nil) {
+             // `device` is the logical slot and indexes buffer types downstream, so it must stay as
+@@ -1879,36 +1896,46 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+                             (strstr(name, "Vega")          != NULL ||
+                              strstr(name, "Radeon VII")    != NULL ||
+                              strstr(name, "Radeon Pro VII")!= NULL ||
+                              strstr(name, "WX 8200")       != NULL ||
+                              strstr(name, "WX 9100")       != NULL ||
+                              strstr(name, "Instinct MI25") != NULL ||
+                              strstr(name, "Instinct MI50") != NULL ||
+                              strstr(name, "Instinct MI60") != NULL);
+-                        // the Polaris boards by full model name: RX 470/480/550/560/570/580/590,
+-                        // the Radeon Pro 570/575/580 and their X variants in the 2017-2020 iMacs,
+-                        // and the WX 2100/3100/4100/5100/7100.
+-                        polaris = name != NULL &&
+-                            (strstr(name, "Polaris")           != NULL ||
+-                             strstr(name, "Radeon RX 470")     != NULL ||
+-                             strstr(name, "Radeon RX 480")     != NULL ||
+-                             strstr(name, "Radeon RX 550")     != NULL ||
+-                             strstr(name, "Radeon RX 560")     != NULL ||
+-                             strstr(name, "Radeon RX 570")     != NULL ||
+-                             strstr(name, "Radeon RX 580")     != NULL ||
+-                             strstr(name, "Radeon RX 590")     != NULL ||
+-                             strstr(name, "Radeon Pro 570")    != NULL ||
+-                             strstr(name, "Radeon Pro 575")    != NULL ||
+-                             strstr(name, "Radeon Pro 580")    != NULL ||
+-                             strstr(name, "Radeon Pro WX 2100")!= NULL ||
+-                             strstr(name, "Radeon Pro WX 3100")!= NULL ||
+-                             strstr(name, "Radeon Pro WX 4100")!= NULL ||
+-                             strstr(name, "Radeon Pro WX 5100")!= NULL ||
+-                             strstr(name, "Radeon Pro WX 7100")!= NULL);
++                        // The Polaris boards by full model name: RX 460/470/480/550/560/570/580/590,
++                        // the Radeon Pro 450/455/460/555/560 that shipped as Polaris 11 in the
++                        // 2016-2017 MacBook Pros, the Pro 570/575/580 and their X variants in the
++                        // 2017-2020 iMacs, and the WX 2100/3100/4100/5100/7100. gfx803 covers them
++                        // all, so the two paths agree on macOS 12/13 and 14+. The boundary check
++                        // is what keeps the three-digit models apart from the RDNA RX 5500/5600/5700
++                        // and the Pro 560/570 from the Pro 5600M/5700; is_wave64 rejects those as
++                        // well, so this list is a second line of defence rather than the only one.
++                        // scripts/test-polaris-names.sh extracts this table and the checks below it
++                        // and holds them to the names on both sides of that line.
++                        static const char * const polaris_models[] = {
++                            "Radeon RX 460",  "Radeon RX 470",  "Radeon RX 480",
++                            "Radeon RX 550",  "Radeon RX 560",  "Radeon RX 570",
++                            "Radeon RX 580",  "Radeon RX 590",
++                            "Radeon Pro 450", "Radeon Pro 455", "Radeon Pro 460",
++                            "Radeon Pro 555", "Radeon Pro 560",
++                            "Radeon Pro 570", "Radeon Pro 575", "Radeon Pro 580",
++                            "Radeon Pro WX 2100", "Radeon Pro WX 3100", "Radeon Pro WX 4100",
++                            "Radeon Pro WX 5100", "Radeon Pro WX 7100",
++                        };
++                        // "Polaris" is the one family name in this list and it has no number to
++                        // bound, so it stays a plain substring: "Polaris 10" and "Polaris11" both
++                        // name a board, and the boundary check would reject the second.
++                        polaris = name != NULL && strstr(name, "Polaris") != NULL;
++                        for (size_t i = 0; name != NULL && !polaris &&
++                                           i < sizeof(polaris_models)/sizeof(polaris_models[0]); i++) {
++                            if (ggml_metal_name_has_model(name, polaris_models[i])) {
++                                polaris = true;
++                            }
++                        }
+                         snprintf(how, sizeof(how), "name (no architecture before macOS 14)");
+                     }
+                     dev->props.needs_aligned_loads = is_wave64 && !tolerant;
+                     dev->props.is_polaris = is_wave64 && polaris;
+ 
+                     // the macOS 12 driver misreads unaligned mat-vec loads on RDNA too
+                     const bool monterey = [[NSProcessInfo processInfo] operatingSystemVersion].majorVersion < 13 &&
+                                           ![dev->mtl_device supportsFamily:MTLGPUFamilyApple1];

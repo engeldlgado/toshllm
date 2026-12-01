@@ -1,0 +1,130 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index a2add7b2..dc74b7ee 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1445,34 +1445,39 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+ 
+     snprintf(base, 256, "kernel_mul_mm_%s_%s%s%s%s", ggml_metal_tname_pair(lib, tsrc0, tsrc1), ggml_type_name(tsrc1),
+              grad_bf16 ? "_gb" : "", wide ? "_w" : "", w64 ? "_w64" : "");
+     // measured on 32 lanes only; the 64-lane tile lives in its own kernel
+     const bool uniform_scale = (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q5_K) && wide && !w64 &&
+                                use_mm_manual && !has_tensor && simd_width == 32 &&
+                                TOSH_ENV("TOSH_MM_UNIFORM_SCALE_DISABLE") == nullptr;
+ 
+-    snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d_mm=%d_db=%d_af=%d_us=%d",
+-             base, bc_inp, bc_out, ne12, ne13, r2, r3, use_mm_manual + 2*narrow, use_mm_double_buffer, acc_f32, uniform_scale);
++    const bool tile_reorder = w64 && polaris;
++
++    snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d_mm=%d_db=%d_af=%d_us=%d_ro=%d",
++             base, bc_inp, bc_out, ne12, ne13, r2, r3, use_mm_manual + 2*narrow, use_mm_double_buffer, acc_f32, uniform_scale, tile_reorder);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+         ggml_metal_cv_t cv = ggml_metal_cv_init();
+ 
+         ggml_metal_cv_set_bool(cv, narrow, FC_MUL_MM + 7);
+         ggml_metal_cv_set_bool(cv, bc_inp, FC_MUL_MM + 0);
+         ggml_metal_cv_set_bool(cv, bc_out, FC_MUL_MM + 1);
+         ggml_metal_cv_set_int16(cv, ne12,  FC_MUL_MM + 2);
+         ggml_metal_cv_set_int16(cv, ne13,  FC_MUL_MM + 3);
+         ggml_metal_cv_set_int16(cv, r2,    FC_MUL_MM + 4);
+         ggml_metal_cv_set_int16(cv, r3,    FC_MUL_MM + 5);
+         ggml_metal_cv_set_bool(cv, use_mm_manual, FC_MUL_MM + 6);
+         ggml_metal_cv_set_bool(cv, use_mm_double_buffer, FC_MUL_MM + 8);
+         ggml_metal_cv_set_bool(cv, acc_f32, FC_MUL_MM + 9);
+         ggml_metal_cv_set_bool(cv, uniform_scale, FC_MUL_MM + 10);
++        if (w64) {
++            ggml_metal_cv_set_bool(cv, tile_reorder, FC_MUL_MM + 14);
++        }
+ 
+         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+ 
+         ggml_metal_cv_free(cv);
+     }
+ 
+     if (has_tensor) {
+         res.nr0 = NRA;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_w64.metal b/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
+index 3251bb60..aa93ecb3 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
+@@ -16,46 +16,77 @@ constant bool  FC_mul_mm_bc_out        [[function_constant(FC_MUL_MM + 1)]];
+ constant short FC_mul_mm_ne12          [[function_constant(FC_MUL_MM + 2)]];
+ constant short FC_mul_mm_ne13          [[function_constant(FC_MUL_MM + 3)]];
+ constant short FC_mul_mm_r2            [[function_constant(FC_MUL_MM + 4)]];
+ constant short FC_mul_mm_r3            [[function_constant(FC_MUL_MM + 5)]];
+ constant bool  FC_mul_mm_manual        [[function_constant(FC_MUL_MM + 6)]];
+ constant bool  FC_mul_mm_narrow        [[function_constant(FC_MUL_MM + 7)]];
+ constant bool  FC_mul_mm_double_buffer [[function_constant(FC_MUL_MM + 8)]];
+ constant bool  FC_mul_mm_acc_f32       [[function_constant(FC_MUL_MM + 9)]];
++constant bool  FC_mul_mm_reorder       [[function_constant(FC_MUL_MM + 14)]];
++
++// L2-friendly tile ordering, ported from the Vulkan cm2 mulmat scheduling (llama.cpp #30215):
++// pull row tiles into the inner loop so one column tile's activation panel stays resident
++static inline int2 reorder_threadgroup_tiles(uint3 tgpig, uint3 tgpg) {
++    int tg_x = tgpig.x;
++    int tg_y = tgpig.y;
++    const uint blocks_x = tgpg.x;
++    const uint blocks_y = tgpg.y;
++    if (blocks_x > 1 && blocks_x < blocks_y) {
++        const uint lin = tgpig.y*blocks_x + tgpig.x;
++        tg_x = lin / blocks_y;
++        tg_y = lin % blocks_y;
++    }
++    return int2(tg_x, tg_y);
++}
+ 
+ // NLR rows and NCC columns of the output per lane. NCC 4 with 8 lanes per row block gives a
+ // wave 32 columns, which is what keeps the accumulator count equal to the 32-lane path.
+ template<
+     typename S0, typename S0_4x4, typename S0_8x8,
+     typename S1, typename S1_2x4, typename S1_8x8,
+     typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread S0_4x4 &),
+     typename T0, typename T0_4x4, typename T1, typename T1_2x4, short NLR = 4>
+ kernel void kernel_mul_mm_w64(
+         constant ggml_metal_kargs_mul_mm & args,
+         device const char * src0,
+         device const char * src1,
+         device       char * dst,
+         threadgroup  char * shmem [[threadgroup(0)]],
+         uint3  tgpig[[threadgroup_position_in_grid]],
++        uint3  tgpg[[threadgroups_per_grid]],
+         ushort tiitg[[thread_index_in_threadgroup]],
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+ 
+     constexpr int NR0 = 64;
+     constexpr short NCC = 4;
+ 
+     const int NR1 = FC_mul_mm_narrow ? 32 : 64;
+ 
+     constexpr int NK  = 32;
+     constexpr int NL0 = NK/16;
+     constexpr int NL1 = NK/8;
+ 
+     const int im = tgpig.z;
+-    const int r0 = tgpig.y*NR0;
+-    const int r1 = tgpig.x*NR1;
++
++    // L2-friendly tile ordering, ported from the Vulkan cm2 mulmat scheduling
++    // (llama.cpp #30215). Threadgroups are dispatched x-fastest, so the stock mapping sweeps every
++    // column tile for one row tile and re-streams the whole activation matrix once per row tile.
++    // Pulling the row tiles into the inner loop instead makes the reused object one column tile's
++    // activation panel (NR1 vectors of K, one megabyte at K 4096) instead of the whole matrix, and
++    // that panel does stay resident, so it is read once and reused by every row tile. The panel
++    // size is therefore not the test: the reorder pays whenever there are more row tiles than
++    // column tiles, and both orders cost the same when the panel overflows. Measured on q4_K
++    // 12288x1228x4096: 2509 GFLOPS stock, 2753 GFLOPS reordered (gated to Polaris).
++    const int2 tg = FC_mul_mm_reorder ? reorder_threadgroup_tiles(tgpig, tgpg) : int2(tgpig.x, tgpig.y);
++    const int tg_x = tg.x;
++    const int tg_y = tg.y;
++
++    const int r0 = tg_y*NR0;
++    const int r1 = tg_x*NR1;
+ 
+     const short nr0 = (args.ne0 - r0 < NR0) ? (args.ne0 - r0) : NR0;
+     const short nr1 = (args.ne1 - r1 < NR1) ? (args.ne1 - r1) : NR1;
+ 
+     // a thread shouldn't load data outside of the matrix
+     const short lr0  = ((short)tiitg/NL0)       < nr0 ? ((short)tiitg/NL0)       : nr0 - 1;
+     const short lr1  = ((short)tiitg/NL1)       < nr1 ? ((short)tiitg/NL1)       : nr1 - 1;
+     const short lr1b = ((short)tiitg/NL1 + 32)  < nr1 ? ((short)tiitg/NL1 + 32)  : nr1 - 1;

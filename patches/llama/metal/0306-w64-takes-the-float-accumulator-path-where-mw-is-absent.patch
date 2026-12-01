@@ -1,0 +1,43 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index f6a0153d..f8148a01 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1432,23 +1432,35 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+     static const int w64_floor_env = []() {
+         const char * s = TOSH_ENV("TOSH_MM_W64_FLOOR");
+         return s ? atoi(s) : 0;
+     }();
+     const int w64_floor = w64_floor_env ? w64_floor_env :
+                           (tsrc0 == GGML_TYPE_IQ4_NL ? 384 : 0);
+ 
+     // with float accumulators the 64-lane tile's extra registers cost more than its wider LDS
+-    // reuse buys: 544 tokens 96.7 -> 104.0, 1156 112.1 -> 116.1, 2312 96.8 -> 100.7, 272 ties.
+-    // The half path keeps the old tile, and TOSH_MM_W64_ENABLE reaches it either way.
++    // reuse buys, but only on gfx803 is the wide tile the one that cannot afford them: there
++    // this tile measures 39.7 ms against 119.6 wide at 4096x512x14336 on q4_0 (40-46 ms
++    // against 115-120 on q8_0, q2_K, iq4_xs, q5_0, q5_1, q3_K, mxfp4, iq4_nl, f16), and it
++    // also wins below the wide floor. The types the mw kernel covers stand down only where mw
++    // exists, so every other card keeps the w64 tile; TOSH_MM_W64_ENABLE reaches it either way.
++    // neither mul_mm.metal (_w) nor mul_mm_w64.metal (_w_w64) instantiates a wide form for bf16,
++    // f32, q1_0, q2_0 or tq2_0: clear wide on wave64 if TOSH_MM_WIDE_ALL reaches them so they
++    // keep their existing _w64 or base mul_mm kernel instead of looking up a missing _w pipeline.
++    if (wide && simd_width == 64 &&
++        (tsrc0 == GGML_TYPE_BF16 || tsrc0 == GGML_TYPE_F32 ||
++         tsrc0 == GGML_TYPE_Q1_0 || tsrc0 == GGML_TYPE_Q2_0 ||
++         tsrc0 == GGML_TYPE_TQ2_0)) {
++        wide = false;
++    }
+     const bool mw_type = tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q6_K || tsrc0 == GGML_TYPE_PQ2_0;
+ 
+     const bool w64 = simd_width == 64 && use_mm_manual && !has_tensor &&
+                      op->ne[1] >= w64_floor &&
+-                     (!acc_f32 || !mw_type || TOSH_ENV("TOSH_MM_W64_ENABLE") != nullptr) &&
++                     (!(acc_f32 && polaris && mw_type) || TOSH_ENV("TOSH_MM_W64_ENABLE") != nullptr) &&
+                      TOSH_ENV("TOSH_MM_W64_DISABLE") == nullptr;
+ 
+     // q4_K x f32 prefill tile in mul_mm_w64.metal (kernel_mul_mm_mw): one wave per 64x64 tile,
+     // 8 rows and 8 columns per lane, the next panel staged into registers before the fma loop
+     // that consumes the current one. Standalone at 12288x1088x4096: 2970 GFLOPS against 2236
+     // for the same tile with the loads left behind the barrier and 2030 for the current path.
+     // It needs 64 float accumulators plus a staged panel, so it only takes shapes the wide tile
+     // already handles. q4_K and q6_K are 96% of the prefill GEMM bytes on a Q4_K_M file.
