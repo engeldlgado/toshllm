@@ -1,0 +1,57 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index cbb70e99..a2add7b2 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1306,17 +1306,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+             default: break;
+         }
+     }
+     const bool narrow = use_mm_manual && !has_tensor && tsrc1 == GGML_TYPE_F32 &&
+                         (op->ne[1] <= 32 || tail_32);
+ 
+     // wave64 wants a far higher floor: between 288 and 384 the tile loses on two models,
+     // and from 448 up it wins 4 to 6%
+-    const int simd_width = ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->simd_width;
++    const auto * props = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
++    const int simd_width = props->simd_width;
++    // the tuned paths below were measured on gfx803 (Polaris) only, so they are gated on it and
++    // Vega/RDNA keep the shipped defaults until someone measures them there
++    const bool polaris = props->is_polaris;
+     const bool wide_width_ok = simd_width != 64 || TOSH_ENV("TOSH_MM_WIDE_W64_DISABLE") == nullptr;
+     // Both floors were derived against the 32-lane tile. The 64-lane rewrite moved the
+     // crossover, and it moved by a different amount per type, so each carries its own:
+     // a single number would have to pick whom to hurt (q8_0 gains 3.7% where q4_K loses 3.1%).
+     // Types with no measurement of their own keep the width default.
+     int wide_floor = wide_floor_env ? wide_floor_env : (simd_width == 64 ? 448 : 112);
+     if (!wide_floor_env && simd_width == 64) {
+         switch (tsrc0) {
+@@ -1400,21 +1404,26 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+                 wide = op->ne[0] >= wide_ext_floor && TOSH_ENV("TOSH_MM_WIDE_EXT_DISABLE") == nullptr; break;
+             // f32 has never been through this gate; the override opens it so the exclusion can
+             // be measured instead of inherited
+             default: wide = TOSH_ENV("TOSH_MM_WIDE_ALL") != nullptr && op->ne[0] >= wide_ext_floor; break;
+         }
+     }
+ 
+     // attention matmuls read a permuted KV cache view and can exceed half range in the packed
+-    // accumulator. bf16 weights already reach the tile as half, so they sum like f16.
++    // accumulator; bfloat has no native arithmetic here, so float is faster for it too.
++    // gfx803 has no packed half arithmetic at all, so the half accumulator was costing a pair of
++    // converts around every product: float is the default on Polaris while Vega and RDNA
++    // preserve their native packed half arithmetic; TOSH_MM_ACC_F32=1 opts in, _DISABLE=1 opts out.
+     const bool acc_f32 = use_mm_manual &&
+-                         (!ggml_is_contiguous(op->src[0]) ||
++                         (polaris ||
++                          !ggml_is_contiguous(op->src[0]) ||
+                           ggml_get_op_params_i32(op, 1) == GGML_HINT_GRADIENT ||
+-                          (tsrc0 == GGML_TYPE_BF16 && TOSH_ENV("TOSH_MM_BF16_ACC_F32") != nullptr)) &&
++                          (tsrc0 == GGML_TYPE_BF16 && TOSH_ENV("TOSH_MM_BF16_ACC_F32") != nullptr) ||
++                          TOSH_ENV("TOSH_MM_ACC_F32") != nullptr) &&
+                          TOSH_ENV("TOSH_MM_ACC_F32_DISABLE") == nullptr;
+ 
+     // the 64-lane GEMM lives in mul_mm_w64.metal: one wave is one tile there, so it needs the
+     // dispatch to hand it whole waves instead of the 32-thread groups the shared kernel expects
+     // iq4_nl is the one type this kernel does not suit at every batch: it costs 3.9% at 256
+     // tokens and gains 1.0% at 512, so it takes a floor rather than lose the gain.
+     static const int w64_floor_env = []() {
+         const char * s = TOSH_ENV("TOSH_MM_W64_FLOOR");
