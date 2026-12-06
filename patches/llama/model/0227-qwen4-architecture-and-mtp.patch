@@ -1,0 +1,238 @@
+diff --git a/conversion/__init__.py b/conversion/__init__.py
+index 254149df..73499da4 100644
+--- a/conversion/__init__.py
++++ b/conversion/__init__.py
+@@ -293,6 +293,10 @@ TEXT_MODEL_MAP: dict[str, str] = {
+     "Qwen3_5TextModel": "qwen",
+     "Qwen4ExpForCausalLM": "qwen4exp",
+     "Qwen4ExpForConditionalGeneration": "qwen4exp",
++    "Qwen4MoeForCausalLM": "qwen4exp",
++    "Qwen4MoeForConditionalGeneration": "qwen4exp",
++    "Qwen4ForCausalLM": "qwen4exp",
++    "Qwen4ForConditionalGeneration": "qwen4exp",
+     "RND1": "qwen",
+     "RWForCausalLM": "falcon",
+     "RWKV6Qwen2ForCausalLM": "rwkv",
+@@ -424,6 +428,8 @@ MMPROJ_MODEL_MAP: dict[str, str] = {
+     "Qwen3_5ForConditionalGeneration": "qwen3vl",
+     "Qwen3_5MoeForConditionalGeneration": "qwen3vl",
+     "Qwen4ExpForConditionalGeneration": "qwen4exp",
++    "Qwen4MoeForConditionalGeneration": "qwen4exp",
++    "Qwen4ForConditionalGeneration": "qwen4exp",
+     "RADIOModel": "nemotron",
+     "Sarashina2VisionForCausalLM": "sarashina2",
+     "SmolVLMForConditionalGeneration": "smolvlm",
+diff --git a/conversion/qwen4exp.py b/conversion/qwen4exp.py
+index 9680d293..b144a41e 100644
+--- a/conversion/qwen4exp.py
++++ b/conversion/qwen4exp.py
+@@ -1,5 +1,6 @@
+ from __future__ import annotations
+ 
++import json
+ from typing import Iterable, cast
+ 
+ import torch
+@@ -13,7 +14,9 @@ from .qwen import _LinearAttentionVReorderBase, _Qwen35MRopeMixin
+ from .qwen3vl import Qwen3VLVisionModel
+ 
+ 
+-@ModelBase.register("Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM")
++@ModelBase.register("Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM",
++                    "Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM",
++                    "Qwen4ForConditionalGeneration", "Qwen4ForCausalLM")
+ @ModelBase.example("Qwen/Qwen3.8-Flash-Next")
+ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
+     """Qwen3.8-Flash-Next.
+@@ -42,6 +45,29 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
+         self._ple_row_dim: int | None = None
+         self._mtp_fc: dict[str, Tensor] = {}
+ 
++    def set_vocab(self):
++        # no tokenizer.json at the root: load the one in tokenizer-compat/
++        compat = self.dir_model / "tokenizer-compat"
++        if (self.dir_model / "tokenizer.json").is_file() or not (compat / "tokenizer.json").is_file():
++            super().set_vocab()
++            return
++        dir_model = self.dir_model
++        self.dir_model = compat
++        try:
++            super().set_vocab()
++        finally:
++            self.dir_model = dir_model
++
++    def get_vocab_base_pre(self, tokenizer) -> str:
++        res = super().get_vocab_base_pre(tokenizer)
++        # Qwen4 hashes like Qwen3.5 but is tiktoken-encoded (ignore_merges)
++        tokenizer_json = self.dir_model / "tokenizer.json"
++        if res == "qwen35" and tokenizer_json.is_file():
++            with open(tokenizer_json, encoding="utf-8") as f:
++                if (json.load(f).get("model") or {}).get("ignore_merges"):
++                    res = "qwen4"
++        return res
++
+     @classmethod
+     def filter_tensors(cls, item):
+         name, gen = item
+@@ -81,17 +107,17 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
+         self.gguf_writer.add_indexer_key_length(hp["indexer_head_dim"])
+         self.gguf_writer.add_indexer_top_k(hp["indexer_budget"])
+         ratio = hp["indexer_compress_ratio"]
+-        layer_types = hp["layer_types"]
++        layer_types = hp.get("layer_types") or ["full_attention"] * n_layer
+         # the MTP block is a full-attention QSA layer too
+         self.gguf_writer.add_attention_compress_ratios(
+-            [ratio if layer_types[i] == "full_attention" else 0 for i in range(n_layer)]
++            [0 if layer_types[i] == "linear_attention" else ratio for i in range(n_layer)]
+             + [ratio] * (self.block_count - n_layer)
+         )
+ 
+         # ple_layer_ids is 1-based in the HF config; empty means no n-gram table,
+         # so emit no PLE keys rather than optional ones
+         # the MTP head never reads PLE, so an MTP-only file carries none of it
+-        ple_layers = [i - 1 for i in hp["ple_layer_ids"]]
++        ple_layers = [i - 1 for i in hp.get("ple_layer_ids") or []]
+         if not ple_layers or self.mtp_only:
+             return
+         self.gguf_writer.add_ple_layers(ple_layers)
+@@ -231,7 +257,7 @@ class Qwen4ExpTextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
+             )
+ 
+ 
+-@ModelBase.register("Qwen4ExpForConditionalGeneration")
++@ModelBase.register("Qwen4ExpForConditionalGeneration", "Qwen4MoeForConditionalGeneration", "Qwen4ForConditionalGeneration")
+ @ModelBase.example("Qwen/Qwen3.8-Flash-Next")
+ class Qwen4ExpVisionModel(Qwen3VLVisionModel):
+     """The vision tower is an unmodified Qwen3-VL ViT."""
+diff --git a/gguf-py/gguf/constants.py b/gguf-py/gguf/constants.py
+index f4b33ebb..2ce7cfc0 100644
+--- a/gguf-py/gguf/constants.py
++++ b/gguf-py/gguf/constants.py
+@@ -3695,6 +3695,9 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
+         MODEL_TENSOR.SSM_BETA,
+         MODEL_TENSOR.SSM_ALPHA,
+         MODEL_TENSOR.SSM_OUT,
++        MODEL_TENSOR.FFN_GATE,
++        MODEL_TENSOR.FFN_UP,
++        MODEL_TENSOR.FFN_DOWN,
+         MODEL_TENSOR.FFN_GATE_INP,
+         MODEL_TENSOR.FFN_GATE_INP_SHEXP,
+         MODEL_TENSOR.FFN_UP_SHEXP,
+diff --git a/src/llama-vocab.cpp b/src/llama-vocab.cpp
+index f2c1854c..3be41ffc 100644
+--- a/src/llama-vocab.cpp
++++ b/src/llama-vocab.cpp
+@@ -2583,6 +2583,11 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+                     tokenizer_pre == "qwen35") {
+                 pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
+                 clean_spaces = false;
++            } else if (
++                    tokenizer_pre == "qwen4") {
++                pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
++                ignore_merges = true;
++                clean_spaces = false;
+             } else if (
+                 tokenizer_pre == "stablelm2") {
+                 pre_type = LLAMA_VOCAB_PRE_TYPE_STABLELM2;
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index be5c5344..7583d180 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -171,9 +171,14 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
+         }
+     }
+ 
+-    switch (hparams.n_layer()) {
+-        case 48: type = LLM_TYPE_A3B; break;
+-        default: type = LLM_TYPE_UNKNOWN;
++    if (hparams.n_expert > 0) {
++        switch (hparams.n_layer()) {
++            case 40: type = LLM_TYPE_35B_A3B; break;
++            case 48: type = LLM_TYPE_A3B; break;
++            default: type = LLM_TYPE_UNKNOWN;
++        }
++    } else {
++        type = LLM_TYPE_UNKNOWN;
+     }
+ }
+ 
+@@ -227,7 +232,7 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
+     auto load_block = [&](int il, int flags) {
+         auto & layer = layers[il];
+ 
+-        const int64_t n_ff_exp   = hparams.n_ff_exp() ? hparams.n_ff_exp() : n_ff / n_expert_used;
++        const int64_t n_ff_exp   = hparams.n_ff_exp() ? hparams.n_ff_exp() : n_ff / std::max<int64_t>(n_expert_used, 1);
+         const int64_t n_ff_shexp = hparams.n_ff_shexp ? hparams.n_ff_shexp : n_ff;
+ 
+         const int64_t head_k_dim = hparams.ssm_d_state;
+@@ -296,7 +301,15 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
+             layer.ple_norm_key   = create_tensor(tn(LLM_TENSOR_PLE_NORM_KEY,   "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
+             layer.ple_norm_query = create_tensor(tn(LLM_TENSOR_PLE_NORM_QUERY, "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
+             layer.ple_norm_conv  = create_tensor(tn(LLM_TENSOR_PLE_NORM_CONV,  "weight", il), { n_embd, hc }, flags | TENSOR_ALLOW_RESHAPE);
+-            layer.ple_conv1d     = create_tensor(tn(LLM_TENSOR_PLE_CONV1D,     "weight", il), { hparams.ple_conv_kernel, hc_dim }, flags);
++            // accept legacy unsqueezed [kern, 1, hc_dim] layouts from early converters alongside squeezed [kern, hc_dim]
++            layer.ple_conv1d     = create_tensor(tn(LLM_TENSOR_PLE_CONV1D,     "weight", il), { hparams.ple_conv_kernel, hc_dim }, flags | TENSOR_ALLOW_RESHAPE);
++        }
++
++        if (n_expert == 0) {
++            layer.ffn_gate = create_tensor(tn(LLM_TENSOR_FFN_GATE, "weight", il), { n_embd, hparams.n_ff(il) }, flags);
++            layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", il), { n_embd, hparams.n_ff(il) }, flags);
++            layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", il), { hparams.n_ff(il), n_embd }, flags);
++            return;
+         }
+ 
+         layer.ffn_gate_inp  = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,  "weight", il), { n_embd, n_expert }, flags);
+@@ -320,8 +333,9 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
+         auto & nextn = layers[il].nextn;
+         nextn.eh_proj      = create_tensor(tn(LLM_TENSOR_NEXTN_EH_PROJ,      "weight", il), { 2*n_embd, n_embd }, mtp_flags);
+         nextn.enorm        = create_tensor(tn(LLM_TENSOR_NEXTN_ENORM,        "weight", il), { n_embd }, mtp_flags);
+-        // RMS per hc stream of the trunk residual, so the gammas load as [n_embd, hc] like the mixer norms
+-        nextn.hnorm        = create_tensor(tn(LLM_TENSOR_NEXTN_HNORM,        "weight", il), { n_embd, hc }, mtp_flags | TENSOR_ALLOW_RESHAPE);
++        // one RMS over the whole hc*n_embd trunk residual, not per hc stream (as in the reference MTP);
++        // keep TENSOR_ALLOW_RESHAPE for backward compatibility with early 2D [n_embd, hc] GGUFs
++        nextn.hnorm        = create_tensor(tn(LLM_TENSOR_NEXTN_HNORM,        "weight", il), { hc_dim }, mtp_flags | TENSOR_ALLOW_RESHAPE);
+         nextn.hc_head_norm = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_NORM, "weight", il), { n_embd, hc }, mtp_flags | TENSOR_ALLOW_RESHAPE);
+         nextn.hc_head_down = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_DOWN, "weight", il), { hc_dim, hc_lr }, mtp_flags);
+         nextn.hc_head_up   = create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_UP,   "weight", il), { hc_lr, hc_dim }, mtp_flags);
+@@ -647,14 +661,18 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     ggml_tensor * inp_pos     = build_inp_pos();
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    ggml_tensor * h_norm = build_norm(ggml_reshape_3d(ctx0, h, n_embd, hc, n_tokens), layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
++    ggml_tensor * h_norm = build_norm(h, layer.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
++    h_norm = ggml_reshape_3d(ctx0, h_norm, n_embd, hc, n_tokens);
+     cb(h_norm, "mtp_hnorm", il);
+ 
+     ggml_tensor * e_norm = build_norm(tok_embd, layer.nextn.enorm, nullptr, LLM_NORM_RMS, il);
+     e_norm = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, e_norm, n_embd, 1, n_tokens), n_embd, hc, n_tokens, 1);
+     cb(e_norm, "mtp_enorm", il);
+ 
+-    ggml_tensor * res_hc = build_lora_mm(layer.nextn.eh_proj, ggml_concat(ctx0, e_norm, h_norm, 0)); // [n_embd, hc, n_tokens]
++    // one matmul over all hc*n_tokens rows: a 3D input runs as n_tokens matmuls of hc columns each
++    ggml_tensor * eh_in = ggml_concat(ctx0, e_norm, h_norm, 0); // [2*n_embd, hc, n_tokens]
++    ggml_tensor * res_hc = build_lora_mm(layer.nextn.eh_proj, ggml_reshape_2d(ctx0, eh_in, 2*n_embd, hc*n_tokens));
++    res_hc = ggml_reshape_3d(ctx0, res_hc, n_embd, hc, n_tokens);
+     cb(res_hc, "mtp_eh_proj", il);
+ 
+     hc_mix attn_mix = build_hc_mix(res_hc, layer.hc_attn_norm, layer.hc_attn_down, layer.hc_attn_up, layer.hc_attn_inject, layer.hc_attn_down_inject, il);
+@@ -1239,7 +1257,19 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
+ }
+ 
+ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, const int il) {
+-    GGML_ASSERT(model.layers[il].ffn_gate_inp != nullptr);
++    if (model.layers[il].ffn_gate_inp == nullptr) {
++        GGML_ASSERT(model.layers[il].ffn_up != nullptr &&
++                    model.layers[il].ffn_gate != nullptr &&
++                    model.layers[il].ffn_down != nullptr);
++        cur = build_ffn(cur,
++            model.layers[il].ffn_up,   NULL, NULL,
++            model.layers[il].ffn_gate, NULL, NULL,
++            model.layers[il].ffn_down, NULL, NULL,
++            NULL,
++            LLM_FFN_SILU, LLM_FFN_PAR, il);
++        cb(cur, "ffn_out", il);
++        return cur;
++    }
+ 
+     ggml_tensor * moe_out =
+         build_moe_ffn(cur,

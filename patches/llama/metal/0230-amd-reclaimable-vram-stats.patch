@@ -1,0 +1,26 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index d0bb2fdd..18a8d04e 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -47,6 +47,21 @@ static bool ggml_metal_vram_stats(id<MTLDevice> d, int64_t * vfree, int64_t * vu
+     CFNumberRef u = (CFNumberRef) CFDictionaryGetValue(ps, CFSTR("inUseVidMemoryBytes"));
+     const bool ok = f != NULL && u != NULL &&
+         CFNumberGetValue(f, kCFNumberSInt64Type, vfree) && CFNumberGetValue(u, kCFNumberSInt64Type, vused);
++    // Discrete AMD drivers hold freed GPU buffers in orphanedReusableVidMemoryBytes until reused;
++    // exclude orphanedNonReusableVidMemoryBytes and clamp total against the device's Metal working set
++    // so drivers that already fold reusable memory into vramFreeBytes cannot double-count.
++    int64_t orph_reuse = 0;
++    CFNumberRef r = (CFNumberRef) CFDictionaryGetValue(ps, CFSTR("orphanedReusableVidMemoryBytes"));
++    if (ok && r != NULL && CFNumberGetValue(r, kCFNumberSInt64Type, &orph_reuse) && orph_reuse > 0) {
++        const int64_t raw_vfree = *vfree;
++        *vfree += orph_reuse;
++        if (@available(macOS 10.12, iOS 16.0, *)) {
++            const int64_t rec_max = (int64_t) d.recommendedMaxWorkingSetSize;
++            if (rec_max > 0 && *vused >= 0 && *vfree + *vused > rec_max) {
++                *vfree = MAX(raw_vfree, rec_max - *vused);
++            }
++        }
++    }
+     CFRelease(ps);
+     return ok;
+ }
