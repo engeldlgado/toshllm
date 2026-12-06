@@ -9,7 +9,7 @@ import Metal
 /// VRAM usage of a single GPU. `totalMB` comes from Metal (matches the figure on
 /// the hardware card); `usedMB` from the IOAccelerator registry.
 struct GPUStat: Identifiable, Sendable, Equatable {
-    let id: Int          // Metal device index
+    let id: Int          // Metal device index, or 1000 + cardN for CUDA cards
     let name: String
     let usedMB: Double
     let totalMB: Double
@@ -60,8 +60,15 @@ final class VRAMMonitor: ObservableObject {
 
     nonisolated static func snapshot() -> [GPUStat] { readAllGPUs(rescanDevices: true) }
 
-    /// Re-enumerates on demand, for when the user plugs or unplugs an eGPU.
-    func refreshDevices() { rescanNext = true; poll() }
+    /// Re-enumerates on demand, for when the user plugs or unplugs an eGPU or a
+    /// CUDA card appears. Also drops the picker catalog so selection sees the
+    /// same refreshed list; the 3s poll itself never enumerates.
+    func refreshDevices() {
+        rescanNext = true
+        ServerController.invalidateCatalog()
+        TinyGPUDiscovery.invalidate()
+        poll()
+    }
 
     private func poll() {
         polls += 1
@@ -84,10 +91,13 @@ final class VRAMMonitor: ObservableObject {
         }
     }
 
-    /// One GPUStat per Metal device, pairing its name + total (from Metal) with the
-    /// in-use bytes read from its accelerator node (located by registry ID).
+    /// One GPUStat per selectable GPU: Metal devices (raw index, name + total from
+    /// Metal, in-use bytes from the accelerator node located by registry ID) plus
+    /// CUDA cards from the shared discovery (ids >= 1000). Uses the same
+    /// Intel-iGPU exclusion as the picker catalog.
     nonisolated private static func readAllGPUs(rescanDevices: Bool) -> [GPUStat] {
-        MetalDeviceCache.devices(rescan: rescanDevices).enumerated().map { i, dev in
+        let metal = MetalDeviceCache.devices(rescan: rescanDevices).enumerated().compactMap { i, dev -> GPUStat? in
+            guard !GPUCatalog.isIntelIGPU(name: dev.name, isLowPower: dev.isLowPower) else { return nil }
             let totalMB = Double(dev.recommendedMaxWorkingSetSize) / 1_048_576
             let registry = registryStats(forRegistryID: dev.registryID)
             let usedMB = (registry.usedBytes ?? 0) / 1_048_576
@@ -97,6 +107,8 @@ final class VRAMMonitor: ObservableObject {
                            powerW: registry.powerW,
                            peerGroupID: dev.peerGroupID)
         }
+        // Cached discovery: no subprocess or IOKit walk on ordinary polls.
+        return metal + TinyGPUDiscovery.statCards(rescan: rescanDevices)
     }
 
     /// In-use VRAM bytes for the GPU with this Metal registry ID. Walks the

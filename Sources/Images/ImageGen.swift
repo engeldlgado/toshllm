@@ -725,15 +725,15 @@ final class ImageGenerator: ObservableObject {
 
     /// The bundled engine, with a dev fallback to the reproducible vendor build.
     static var binary: String {
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin-image/sd-cli").path,
-           FileManager.default.fileExists(atPath: bundled) {
-            return bundled
-        }
-        return NSString(string: "~/dev/repositorios/toshllm/vendor/stable-diffusion.cpp/build-static/bin/sd-cli")
-            .expandingTildeInPath
+        CUDAJobRouting.mediaBinary("sd-cli", backend: .metal)
+            ?? NSString(string: "~/dev/repositorios/toshllm/vendor/stable-diffusion.cpp/build-static/bin/sd-cli")
+                .expandingTildeInPath
     }
 
-    static var engineInstalled: Bool { FileManager.default.fileExists(atPath: binary) }
+    static var engineInstalled: Bool {
+        FileManager.default.isExecutableFile(atPath: binary)
+            || CUDAJobRouting.mediaBinary("sd-cli", backend: .cuda) != nil
+    }
 
     /// True when every component file for `model` is present (and named).
     static func installed(_ model: ImageGenModel, in models: ModelStore) -> Bool {
@@ -752,6 +752,19 @@ final class ImageGenerator: ObservableObject {
     /// text encoder and VAE on slot 1. Entries from the model's own spec win per
     /// module (keys normalized, since sd-cli accepts synonyms like clip/t5/tae).
     nonisolated static func splitBackendSpec(overriding overrides: String?) -> String {
+        Self.backendSpec(defaults: ["diffusion": "mtl0", "te": "mtl1", "vae": "mtl1"],
+                         overriding: overrides)
+    }
+
+    /// CUDA variant of `splitBackendSpec`: everything runs on cuda0 unless the
+    /// model's own spec pins a component elsewhere (e.g. vae=cpu).
+    nonisolated static func splitBackendSpecCUDA(overriding overrides: String?) -> String {
+        Self.backendSpec(defaults: ["diffusion": "cuda0", "te": "cuda0", "vae": "cuda0"],
+                         overriding: overrides)
+    }
+
+    private nonisolated static func backendSpec(defaults: [String: String],
+                                                overriding overrides: String?) -> String {
         func canon(_ key: String) -> String {
             switch key {
             case "model", "unet", "dit": return "diffusion"
@@ -761,7 +774,7 @@ final class ImageGenerator: ObservableObject {
             default: return key
             }
         }
-        var map = ["diffusion": "mtl0", "te": "mtl1", "vae": "mtl1"]
+        var map = defaults
         for pair in (overrides ?? "").split(separator: ",") {
             let kv = pair.split(separator: "=", maxSplits: 1).map {
                 $0.trimmingCharacters(in: .whitespaces).lowercased()
@@ -859,22 +872,29 @@ final class ImageGenerator: ObservableObject {
         if let px = ImageGenLimits.referencePixels(count: refs.count, resolution: model.referenceResolution) {
             args += ["--ref-image-args", "vae_input_max_pixels=\(px)"]
         }
-        let split = auxGPUIndex >= 0 && auxGPUIndex != gpuIndex && gpuIndex >= 0
-            && MTLCopyAllDevices().count > 1
+        let cuda = CUDAGPUIdentity.isCUDAID(gpuIndex)
+        let metal = ServerController.availableGPUs().filter(\.isMetalDevice)
+        let split = !cuda && auxGPUIndex != gpuIndex
+            && metal.contains { $0.index == gpuIndex }
+            && metal.contains { $0.index == auxGPUIndex }
         var extra = model.extraArgs
         if let tile = model.largeVAETile, let i = extra.firstIndex(of: "--vae-tile-size"), i + 1 < extra.count,
            ImageGenLimits.workingSetGB(gpuIndex: gpuIndex) >= 11.5 {
             extra[i + 1] = String(tile)
         }
+        var backendOverrides: String?
+        if (split || cuda), let i = extra.firstIndex(of: "--backend"), i + 1 < extra.count {
+            backendOverrides = extra[i + 1]
+            extra.removeSubrange(i...(i + 1))
+        }
         if split {
             // Merge the split assignment with the model's own --backend (e.g.
             // qwen-image forces vae=cpu), which wins per module.
-            var overrides: String? = nil
-            if let i = extra.firstIndex(of: "--backend"), i + 1 < extra.count {
-                overrides = extra[i + 1]
-                extra.removeSubrange(i...(i + 1))
-            }
-            args += ["--backend", Self.splitBackendSpec(overriding: overrides)]
+            args += ["--backend", Self.splitBackendSpec(overriding: backendOverrides)]
+        } else if cuda {
+            // CUDA route: cuda0 (or the model's own per-module overrides); never a
+            // Metal aux split, since a high CUDA id is not a Metal slot.
+            args += ["--backend", Self.splitBackendSpecCUDA(overriding: backendOverrides)]
         }
         // Offloading the diffusion model to CPU trades speed for VRAM; measured to
         // make no difference here, so it's off by default and only a fallback.
@@ -886,7 +906,7 @@ final class ImageGenerator: ObservableObject {
             args.append("--offload-to-cpu")
         }
 
-        var env = ProcessInfo.processInfo.environment
+        var env = CUDAJobRouting.metalEnvironment(base: ProcessInfo.processInfo.environment)
         // The wide matmul tile is tuned for LLM prefill shapes; on diffusion it costs
         // 1.7% on SDXL and 3% on Wan, with byte-identical output. Measured 08-14.
         env["TOSH_MM_WIDE_DISABLE"] = "1"
@@ -907,8 +927,8 @@ final class ImageGenerator: ObservableObject {
             // replaces DEVICE_INDEX (which would offset both slots).
             env["GGML_METAL_DEVICES"] = "2"
             env["GGML_METAL_DEVICE_LIST"] = "\(gpuIndex),\(auxGPUIndex)"
-        } else if gpuIndex >= 0 && devices.count > 1 {
-            env["GGML_METAL_DEVICE_INDEX"] = String(gpuIndex)
+        } else if gpuIndex >= 0, !cuda, let metalDevice = CUDAJobRouting.metalDevice(gpuIndex) {
+            env["GGML_METAL_DEVICE_INDEX"] = String(metalDevice.index)
         }
         // Metal defaults eGPUs to shared buffers; force private VRAM like the LLM engine.
         let picked = split ? [gpuIndex, auxGPUIndex] : [gpuIndex]
@@ -917,9 +937,19 @@ final class ImageGenerator: ObservableObject {
         if UserDefaults.standard.bool(forKey: SettingsKeys.forcePrivateBuffers) || anyExternal {
             env["GGML_METAL_SHARED_BUFFERS_DISABLE"] = "1"
         }
+        var binary = Self.binary
+        if cuda {
+            guard let launch = CUDAJobRouting.mediaLaunch("sd-cli", gpuIndex: gpuIndex, base: env) else {
+                state = .failed("CUDA requires the running firmware service and prebuilt sd-cli.")
+                onFinish?()
+                return
+            }
+            binary = launch.binary
+            env = launch.environment
+        }
 
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: Self.binary)
+        p.executableURL = URL(fileURLWithPath: binary)
         p.arguments = args
         p.environment = env
         let pipe = Pipe()
@@ -1099,8 +1129,10 @@ struct ImageInstanceConfig: Codable, Identifiable, Equatable {
 
     /// Auxiliary GPU for the encoder/VAE split, or nil when the split is off,
     /// points at the main GPU, or the slot no longer exists.
-    func auxGPU(gpuCount: Int) -> Int? {
-        auxGPUIndex >= 0 && auxGPUIndex != gpuIndex && auxGPUIndex < gpuCount && gpuCount > 1
+    func auxGPU(in devices: [GPUDevice]) -> Int? {
+        guard auxGPUIndex != gpuIndex else { return nil }
+        let metal = devices.filter(\.isMetalDevice)
+        return metal.contains { $0.index == gpuIndex } && metal.contains { $0.index == auxGPUIndex }
             ? auxGPUIndex : nil
     }
 
@@ -1240,8 +1272,9 @@ final class ImageGenPool: ObservableObject {
         c.id = UUID()
         c.prompt = ""
         let used = Set(configs.map(\.gpuIndex))
-        let candidates = hardware.gpus.filter { !$0.isIntegrated }.map(\.index)
-        if let free = (candidates.isEmpty ? Array(0 ..< max(hardware.gpus.count, 1)) : candidates)
+        let available = ServerController.availableGPUs()
+        let candidates = available.filter { !$0.isIntegrated }.map(\.index)
+        if let free = (candidates.isEmpty ? available.map(\.index) : candidates)
             .first(where: { !used.contains($0) }) {
             c.gpuIndex = free
         }
@@ -1313,18 +1346,18 @@ final class ImageGenPool: ObservableObject {
     /// first *runnable* item, so a targeted prompt never blocks untargeted ones.
     func pump() {
         guard queueActive, let models = modelStore else { return }
-        let gpuCount = hardware.gpus.count
+        let devices = ServerController.availableGPUs()
         // A split instance occupies its encoder/VAE GPU too.
         var busyGPUs = Set<Int>()
         for c in configs where generator(for: c.id).isBusy {
             busyGPUs.insert(c.gpuIndex)
-            if let aux = c.auxGPU(gpuCount: gpuCount) { busyGPUs.insert(aux) }
+            if let aux = c.auxGPU(in: devices) { busyGPUs.insert(aux) }
         }
         let existingIDs = Set(configs.map(\.id))
         for c in configs {
             guard !queue.isEmpty else { break }
             let gen = generator(for: c.id)
-            let aux = c.auxGPU(gpuCount: gpuCount)
+            let aux = c.auxGPU(in: devices)
             guard !gen.isBusy, !busyGPUs.contains(c.gpuIndex),
                   aux.map({ !busyGPUs.contains($0) }) ?? true else { continue }
             guard let idx = queue.firstIndex(where: { Self.runnable($0, on: c, existingIDs: existingIDs) }) else { continue }
@@ -1538,21 +1571,32 @@ final class ImageUpscaler: ObservableObject {
         guard let component = flavor.component(customPath: customPath) else {
             state = .failed("no model"); return
         }
-        let args = ["-M", "upscale",
+        var args = ["-M", "upscale",
                     "--upscale-model", models.componentPath(component).path,
                     // tiled so a single Metal dispatch stays under the GPU watchdog
                     "--upscale-tile-size", "128",
                     "-i", source.path,
                     "-o", out.path]
 
-        var env = ProcessInfo.processInfo.environment
-        let devices = MTLCopyAllDevices()
-        if gpuIndex >= 0 && devices.count > 1 {
-            env["GGML_METAL_DEVICE_INDEX"] = String(gpuIndex)
+        var env = CUDAJobRouting.metalEnvironment(base: ProcessInfo.processInfo.environment)
+        let cuda = CUDAGPUIdentity.isCUDAID(gpuIndex)
+        if gpuIndex >= 0, !cuda, let metalDevice = CUDAJobRouting.metalDevice(gpuIndex) {
+            env["GGML_METAL_DEVICE_INDEX"] = String(metalDevice.index)
+        }
+        var binary = ImageGenerator.binary
+        if cuda {
+            guard let launch = CUDAJobRouting.mediaLaunch("sd-cli", gpuIndex: gpuIndex, base: env) else {
+                state = .failed("CUDA requires the running firmware service and prebuilt sd-cli.")
+                pending.removeAll()
+                return
+            }
+            binary = launch.binary
+            env = launch.environment
+            args += ["--backend", "cuda0"]
         }
 
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: ImageGenerator.binary)
+        p.executableURL = URL(fileURLWithPath: binary)
         p.arguments = args
         p.environment = env
         let pipe = Pipe()

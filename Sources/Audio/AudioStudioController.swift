@@ -155,9 +155,16 @@ final class AudioStudioController: ObservableObject {
             fail("Termina primero el dictado del micrófono o la transcripción adjunta / finish microphone dictation or the attached transcription first.")
             return
         }
-        guard FileManager.default.isExecutableFile(atPath: SpeechDictationController.binary) else {
-            fail("No se encontró Whisper.cpp / Whisper.cpp is missing.")
-            return
+        if CUDAGPUIdentity.isCUDAID(gpuIndex) {
+            guard SpeechDictationController.whisperLaunch(gpuIndex: gpuIndex, persistent: false) != nil else {
+                fail("CUDA transcription requires the running firmware service and prebuilt whisper-cli.")
+                return
+            }
+        } else {
+            guard FileManager.default.isExecutableFile(atPath: SpeechDictationController.binary) else {
+                fail("No se encontró Whisper.cpp / Whisper.cpp is missing.")
+                return
+            }
         }
         guard !vadConfiguration.isEnabled || FileManager.default.fileExists(atPath: vadModelURL.path) else {
             fail("No se encontró el detector de voz Silero / the Silero voice detector is missing.")
@@ -171,7 +178,7 @@ final class AudioStudioController: ObservableObject {
         cancel(clearResult: true)
         self.sourceURL = sourceURL
         restoreModelURL = modelURL
-        restoreGPUIndex = max(0, gpuIndex)
+        restoreGPUIndex = gpuIndex
         shouldRestorePersistentModel = restorePersistentModel
         SpeechDictationController.shared.shutdown()
 
@@ -226,8 +233,16 @@ final class AudioStudioController: ObservableObject {
                     vadConfiguration: AudioVADConfiguration,
                     gpuIndex: Int, language: String) {
         guard let sourceURL, !isBusy, vadConfiguration.isEnabled else { return }
-        guard FileManager.default.isExecutableFile(atPath: SpeechDictationController.binary),
-              FileManager.default.fileExists(atPath: vadModelURL.path) else {
+        guard FileManager.default.fileExists(atPath: vadModelURL.path) else {
+            vadPreviewState = .failed("Falta Whisper o Silero VAD / Whisper or Silero VAD is missing.")
+            return
+        }
+        if CUDAGPUIdentity.isCUDAID(gpuIndex) {
+            guard SpeechDictationController.whisperLaunch(gpuIndex: gpuIndex, persistent: false) != nil else {
+                vadPreviewState = .failed("CUDA transcription requires the running firmware service and prebuilt whisper-cli.")
+                return
+            }
+        } else if !FileManager.default.isExecutableFile(atPath: SpeechDictationController.binary) {
             vadPreviewState = .failed("Falta Whisper o Silero VAD / Whisper or Silero VAD is missing.")
             return
         }
@@ -275,17 +290,21 @@ final class AudioStudioController: ObservableObject {
                                configuration: AudioVADConfiguration, gpuIndex: Int,
                                language: String, runID id: UUID) {
         guard let workDirectory else { return }
+        guard let launch = SpeechDictationController.whisperLaunch(gpuIndex: gpuIndex, persistent: false) else {
+            finishVADPreview(.failed("CUDA transcription requires the running firmware service and prebuilt whisper-cli."))
+            return
+        }
         let base = workDirectory.appendingPathComponent("vad-preview")
         let preview = Process()
-        preview.executableURL = URL(fileURLWithPath: SpeechDictationController.binary)
+        preview.executableURL = URL(fileURLWithPath: launch.binary)
         var arguments = Self.whisperArguments(
             audioURL: audioURL, modelURL: modelURL, vadModelURL: vadModelURL,
             vadConfiguration: configuration, outputBase: base,
-            gpuIndex: gpuIndex, language: language
+            gpuIndex: launch.ordinal, language: language
         )
         arguments.append(contentsOf: ["--duration", "30000"])
         preview.arguments = arguments
-        preview.environment = SpeechDictationController.runtimeEnvironment(base: ProcessInfo.processInfo.environment)
+        preview.environment = launch.environment
         preview.standardOutput = FileHandle.nullDevice
         preview.standardError = FileHandle.nullDevice
         preview.terminationHandler = { [weak self] completed in
@@ -386,21 +405,25 @@ final class AudioStudioController: ObservableObject {
                             targetLanguage: String, chatPort: Int, routerModel: String?,
                             glossary: String) {
         guard let id = runID, let workDirectory else { return }
+        guard let launch = SpeechDictationController.whisperLaunch(gpuIndex: gpuIndex, persistent: false) else {
+            fail("CUDA transcription requires the running firmware service and prebuilt whisper-cli.")
+            return
+        }
         stage = .transcribing
         progress = 0.08
         let base = workDirectory.appendingPathComponent("result")
         outputBase = base
 
         let whisper = Process()
-        whisper.executableURL = URL(fileURLWithPath: SpeechDictationController.binary)
+        whisper.executableURL = URL(fileURLWithPath: launch.binary)
         var arguments = Self.whisperArguments(
             audioURL: audioURL, modelURL: modelURL, vadModelURL: vadModelURL,
             vadConfiguration: vadConfiguration, outputBase: base,
-            gpuIndex: gpuIndex, language: language
+            gpuIndex: launch.ordinal, language: language
         )
         if operation == .translateEnglish { arguments.append("-tr") }
         whisper.arguments = arguments
-        whisper.environment = SpeechDictationController.runtimeEnvironment(base: ProcessInfo.processInfo.environment)
+        whisper.environment = launch.environment
         whisper.standardOutput = FileHandle.nullDevice
         let diagnostics = Pipe()
         stderrPipe = diagnostics
@@ -437,9 +460,10 @@ final class AudioStudioController: ObservableObject {
                                              vadConfiguration: AudioVADConfiguration,
                                              outputBase: URL, gpuIndex: Int,
                                              language: String) -> [String] {
+        let deviceOrdinal = CUDAGPUIdentity.isCUDAID(gpuIndex) ? 0 : max(0, gpuIndex)
         var arguments = [
             "-m", modelURL.path, "-f", audioURL.path,
-            "-l", language, "-dev", String(max(0, gpuIndex)),
+            "-l", language, "-dev", String(deviceOrdinal),
             "-t", String(max(1, min(8, ProcessInfo.processInfo.activeProcessorCount)))
         ]
         arguments.append(contentsOf: vadConfiguration.arguments(modelURL: vadModelURL))

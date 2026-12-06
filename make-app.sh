@@ -160,9 +160,18 @@ cp Assets/model-icons/*.webp Assets/model-icons/sources.json "$APP/Contents/Reso
 [ -f Assets/settings-guide-light.jpg ] && cp Assets/settings-guide-light.jpg "$APP/Contents/Resources/settings-guide-light.jpg"
 
 
-# Image generation engine (stable-diffusion.cpp; optional)
+# Image generation engine (stable-diffusion.cpp; optional).
+# Prefer the dual Metal+CUDA engine (bin-image-mc) when present; fall back to Metal-only (bin-image).
+IMAGE_MC="vendor/stable-diffusion.cpp/build-cuda/bin"
 IMAGE_STATIC="vendor/stable-diffusion.cpp/build-static/bin"
-if [ -x "$IMAGE_STATIC/sd-cli" ]; then
+if [ -x "$IMAGE_MC/sd-cli" ]; then
+    mkdir -p "$APP/Contents/Resources/bin-image-mc"
+    cp "$IMAGE_MC/sd-cli" "$APP/Contents/Resources/bin-image-mc/"
+    for f in default.metallib ggml-metal.metal ggml-common.h ggml-metal-impl.h; do
+        [ -f "$IMAGE_MC/$f" ] && cp "$IMAGE_MC/$f" "$APP/Contents/Resources/bin-image-mc/"
+    done
+    echo "bundled Metal+CUDA image generation engine"
+elif [ -x "$IMAGE_STATIC/sd-cli" ]; then
     if [ ! -f "$IMAGE_STATIC/default.metallib" ]; then
         echo "ERROR: image-engine default.metallib is required; rebuild the engines" >&2
         exit 1
@@ -173,8 +182,17 @@ if [ -x "$IMAGE_STATIC/sd-cli" ]; then
     echo "bundled image generation engine"
 fi
 
+# Speech-to-text engine (whisper.cpp; optional).
+# Prefer the dual Metal+CUDA pair (bin-audio-mc) when both halves are present; fall back to Metal-only (bin-audio).
+WHISPER_MC="vendor/whisper.cpp/build-cuda/bin"
 WHISPER_STATIC="vendor/whisper.cpp/build-static/bin"
-if [ -x "$WHISPER_STATIC/whisper-cli" ]; then
+if [ -x "$WHISPER_MC/whisper-cli" ] && [ -x "$WHISPER_MC/whisper-server" ]; then
+    mkdir -p "$APP/Contents/Resources/bin-audio-mc"
+    cp "$WHISPER_MC/whisper-cli" "$WHISPER_MC/whisper-server" \
+       "$APP/Contents/Resources/bin-audio-mc/"
+    [ -f "$WHISPER_MC/default.metallib" ] && cp "$WHISPER_MC/default.metallib" "$APP/Contents/Resources/bin-audio-mc/"
+    echo "bundled Metal+CUDA Whisper.cpp speech-to-text engine"
+elif [ -x "$WHISPER_STATIC/whisper-cli" ]; then
     if [ ! -x "$WHISPER_STATIC/whisper-server" ]; then
         echo "ERROR: whisper-server is required for the always-loaded speech mode; rebuild the engines" >&2
         exit 1
@@ -274,11 +292,14 @@ fi
 
 # a binary built for a newer macOS than the app's floor fails to launch on the testers'
 # systems with a dyld symbol error, and only there, so refuse to package it
-for exe in "$APP/Contents/Resources/bin/"* "$APP/Contents/Resources/bin-image/"* "$APP/Contents/Resources/bin-audio/"* \
-           "$APP/Contents/Resources/tosh-sympy/python/bin/python3" \
+for exe in "$APP/Contents/Resources/bin/"**/*(.N) \
+           "$APP/Contents/Resources/bin-image/"*(.N) "$APP/Contents/Resources/bin-audio/"*(.N) \
+           "$APP/Contents/Resources/bin-image-mc/"*(.N) "$APP/Contents/Resources/bin-audio-mc/"*(.N) \
+           "$APP/Contents/Resources/tosh-sympy/python/bin/python3"(.N) \
            "$APP/Contents/Resources/tosh-sympy/"**/*.(so|dylib)(.N); do
     [ -f "$exe" ] || continue
-    case "$exe" in *.metallib) continue;; esac
+    # shader sources and headers ship next to the MC sd-cli; not binaries
+    case "$exe" in *.metallib|*.metal|*.h) continue;; esac
     minos=$(otool -l "$exe" 2>/dev/null | awk '/LC_BUILD_VERSION/{f=1} f&&/^ *minos/{print $2; exit}')
     [ -z "$minos" ] && continue
     if [ "${minos%%.*}" -gt 14 ]; then
@@ -290,6 +311,15 @@ done
 [ -x "$APP/Contents/Resources/bin/llama-server" ] && codesign --force -s - "$APP/Contents/Resources/bin/"*(.)
 [ -x "$APP/Contents/Resources/bin-image/sd-cli" ] && codesign --force -s - "$APP/Contents/Resources/bin-image/"*
 [ -x "$APP/Contents/Resources/bin-audio/whisper-cli" ] && codesign --force -s - "$APP/Contents/Resources/bin-audio/"*
+# Sign the MC executables; the image directory also contains shader sources and headers.
+if [ -x "$APP/Contents/Resources/bin-image-mc/sd-cli" ]; then
+    codesign --force -s - "$APP/Contents/Resources/bin-image-mc/sd-cli"
+fi
+for tool in whisper-cli whisper-server; do
+    if [ -x "$APP/Contents/Resources/bin-audio-mc/$tool" ]; then
+        codesign --force -s - "$APP/Contents/Resources/bin-audio-mc/$tool"
+    fi
+done
 if [ -x "$APP/Contents/Resources/tosh-sympy/python/bin/python3" ]; then
     # NumPy and SciPy are made of extension modules and libraries: each is a Mach-O that needs its own signature
     codesign --force -s - "$APP/Contents/Resources/tosh-sympy/"**/*.(so|dylib)(.N) \

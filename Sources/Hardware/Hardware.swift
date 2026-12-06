@@ -29,7 +29,8 @@ struct HardwareInfo {
     /// Total VRAM across the split-eligible GPUs (iGPUs are never auto-selected).
     /// Only meaningful for a multi-GPU layer split.
     var combinedVramGB: Double {
-        Double(splitEligibleGPUs.reduce(0) { $0 + $1.vramMB }) / 1024
+        let metal = splitEligibleGPUs.filter(\.isMetalDevice)
+        return metal.isEmpty ? vramGB : Double(metal.reduce(0) { $0 + $1.vramMB }) / 1024
     }
 
     var splitEligibleGPUs: [GPUDevice] {

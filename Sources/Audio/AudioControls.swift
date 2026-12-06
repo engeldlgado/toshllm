@@ -293,15 +293,15 @@ struct AudioControls: View {
                 Divider()
                 vadControl
 
-                if hardware.gpus.count > 1 {
+                if ServerController.availableGPUs().count > 1 || ServerController.availableGPUs().contains(where: \.isCUDA) {
                     Picker("GPU", selection: $gpuIndex) {
                         Text(loc.t("Automática", "Automatic")).tag(-1)
-                        ForEach(Array(hardware.gpus.enumerated()), id: \.offset) { index, gpu in
-                            Text(gpu.name).tag(index)
+                        ForEach(ServerController.availableGPUs()) { gpu in
+                            Text(gpu.pickerName).tag(gpu.index)
                         }
                     }
-                    .help(loc.t("Selecciona la GPU AMD que ejecutará Whisper.",
-                                "Select the AMD GPU that runs Whisper."))
+                    .help(loc.t("Selecciona la GPU que ejecutará Whisper.",
+                                "Select the GPU that runs Whisper."))
                 }
             }
         }

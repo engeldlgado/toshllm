@@ -385,7 +385,7 @@ final class VideoGenerator: ObservableObject {
         }
         args += model.extraArgs
 
-        var env = ProcessInfo.processInfo.environment
+        var env = CUDAJobRouting.metalEnvironment(base: ProcessInfo.processInfo.environment)
         // The wide matmul tile is tuned for LLM prefill shapes; on diffusion it costs
         // 1.7% on SDXL and 3% on Wan, with byte-identical output. Measured 08-14.
         env["TOSH_MM_WIDE_DISABLE"] = "1"
@@ -394,16 +394,28 @@ final class VideoGenerator: ObservableObject {
         env["TOSH_VAE_TILE_YIELD_MS"] = "100"
         env["TOSH_FA_AMD"] = "1"
         let devices = MTLCopyAllDevices()
-        if gpuIndex >= 0 && devices.count > 1 {
-            env["GGML_METAL_DEVICE_INDEX"] = String(gpuIndex)
+        let cuda = CUDAGPUIdentity.isCUDAID(gpuIndex)
+        if gpuIndex >= 0, !cuda, let metalDevice = CUDAJobRouting.metalDevice(gpuIndex) {
+            env["GGML_METAL_DEVICE_INDEX"] = String(metalDevice.index)
         }
         let external = gpuIndex >= 0 && gpuIndex < devices.count && devices[gpuIndex].location == .external
         if UserDefaults.standard.bool(forKey: SettingsKeys.forcePrivateBuffers) || external {
             env["GGML_METAL_SHARED_BUFFERS_DISABLE"] = "1"
         }
+        var binary = Self.binary
+        if cuda {
+            guard let launch = CUDAJobRouting.mediaLaunch("sd-cli", gpuIndex: gpuIndex, base: env) else {
+                state = .failed("CUDA requires the running firmware service and prebuilt sd-cli.")
+                onFinish?()
+                return
+            }
+            binary = launch.binary
+            env = launch.environment
+            args += ["--backend", "cuda0"]
+        }
 
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: Self.binary)
+        p.executableURL = URL(fileURLWithPath: binary)
         p.arguments = args
         p.environment = env
         let pipe = Pipe()

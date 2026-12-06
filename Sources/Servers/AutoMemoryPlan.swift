@@ -132,11 +132,17 @@ struct AutoMemoryPlan: Decodable, Equatable {
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
-                p.executableURL = URL(fileURLWithPath: settings.serverBinary)
-                p.arguments = settings.arguments
-                var env = settings.environment
-                env["TOSH_AUTO_DRY_RUN"] = "exit"
-                p.environment = env
+                guard let launch = settings.llmLaunch(
+                    tool: "llama-server",
+                    arguments: settings.arguments,
+                    overrides: ["TOSH_AUTO_DRY_RUN": "exit"]
+                ) else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                p.executableURL = URL(fileURLWithPath: launch.binary)
+                p.arguments = launch.arguments
+                p.environment = launch.environment
                 let out = Pipe()
                 p.standardOutput = out
                 p.standardError = FileHandle.nullDevice

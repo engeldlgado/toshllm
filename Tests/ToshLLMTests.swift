@@ -146,6 +146,71 @@ final class WhisperTranscriptTests: XCTestCase {
         XCTAssertFalse(arguments.contains("--vad-threshold"))
     }
 
+    func testAudioStudioMapsCUDAIDToOrdinalZeroInArguments() {
+        let arguments = AudioStudioController.whisperArguments(
+            audioURL: URL(fileURLWithPath: "/tmp/source.wav"),
+            modelURL: URL(fileURLWithPath: "/tmp/whisper.bin"),
+            vadModelURL: URL(fileURLWithPath: "/tmp/silero.bin"),
+            vadConfiguration: AudioVADConfiguration(mode: .disabled, calibration: nil),
+            outputBase: URL(fileURLWithPath: "/tmp/result"),
+            gpuIndex: CUDAGPUIdentity.deviceID(forCardIndex: 0), language: "auto"
+        )
+        guard let gpu = arguments.firstIndex(of: "-dev") else {
+            return XCTFail("Missing -dev argument")
+        }
+        XCTAssertEqual(arguments[gpu + 1], "0")
+    }
+
+    func testWhisperLaunchSelectsMetalBinaryAndPinsDeviceIndex() throws {
+        guard let metal = ServerController.availableGPUs().first(where: \.isMetalDevice) else {
+            throw XCTSkip("No selectable Metal devices on this test host.")
+        }
+        let cli = try XCTUnwrap(SpeechDictationController.whisperLaunch(
+            gpuIndex: metal.index, persistent: false, baseEnvironment: [:]
+        ))
+        XCTAssertEqual(cli.binary, SpeechDictationController.binary)
+        XCTAssertEqual(cli.ordinal, 0)
+        XCTAssertEqual(cli.environment["GGML_METAL_DEVICE_INDEX"], String(metal.index))
+        XCTAssertEqual(cli.environment["TOSH_FA_AMD"], "1")
+
+        let server = try XCTUnwrap(SpeechDictationController.whisperLaunch(
+            gpuIndex: metal.index, persistent: true, baseEnvironment: [:]
+        ))
+        XCTAssertEqual(server.binary, SpeechDictationController.serverBinary)
+        XCTAssertEqual(server.ordinal, 0)
+        XCTAssertEqual(server.environment["GGML_METAL_DEVICE_INDEX"], String(metal.index))
+    }
+
+    func testWhisperLaunchSelectsCUDABinaryAndEnvironmentWhenCUDAIsAvailable() throws {
+        guard let cuda = ServerController.availableGPUs().first(where: \.isCUDA),
+              let socket = cuda.firmwareSocketPath,
+              FileManager.default.fileExists(atPath: socket),
+              CUDAJobRouting.mediaBinary("whisper-cli") != nil,
+              CUDAJobRouting.mediaBinary("whisper-server") != nil else {
+            throw XCTSkip("No active CUDA device or CUDA whisper binaries on this test host.")
+        }
+        let base = ["GGML_METAL_DEVICE_INDEX": "1", "GGML_DISABLE_CUDA": "1"]
+        let cli = try XCTUnwrap(SpeechDictationController.whisperLaunch(
+            gpuIndex: cuda.index, persistent: false, baseEnvironment: base
+        ))
+        XCTAssertTrue(cli.binary.hasSuffix("/whisper-cli"))
+        XCTAssertTrue(cli.binary.contains("cuda"), "Expected CUDA whisper-cli binary, got \(cli.binary)")
+        XCTAssertEqual(cli.ordinal, 0)
+        XCTAssertEqual(cli.environment["TINYNV_SOCKET"], socket)
+        XCTAssertEqual(cli.environment["TINYNV_FW_SOCK"], socket)
+        XCTAssertEqual(cli.environment["TINYNV_FW_SERVER"], "1")
+        XCTAssertNil(cli.environment["GGML_METAL_DEVICE_INDEX"])
+        XCTAssertNil(cli.environment["GGML_DISABLE_CUDA"])
+
+        let server = try XCTUnwrap(SpeechDictationController.whisperLaunch(
+            gpuIndex: cuda.index, persistent: true, baseEnvironment: base
+        ))
+        XCTAssertTrue(server.binary.hasSuffix("/whisper-server"))
+        XCTAssertTrue(server.binary.contains("cuda"), "Expected CUDA whisper-server binary, got \(server.binary)")
+        XCTAssertEqual(server.ordinal, 0)
+        XCTAssertEqual(server.environment["TINYNV_FW_SERVER"], "1")
+    }
+
     func testCurrentSubtitleFollowsPlaybackPositionAndRespectsGaps() {
         let cues = [
             SubtitleCue(id: 1, start: 1, end: 3, text: "Uno"),
@@ -987,15 +1052,21 @@ final class ImageGenTests: XCTestCase {
     }
 
     func testAuxGPUResolution() {
+        let primary = GPUDevice(index: 0, name: "Metal 0", vramMB: 8192)
+        let secondary = GPUDevice(index: 2, name: "Metal 2", vramMB: 8192)
+        let cuda = GPUDevice(index: 1000, name: "CUDA 0", vramMB: 24576, backend: .cuda)
+        let devices = [primary, secondary, cuda]
         var c = ImageInstanceConfig()
-        c.gpuIndex = 0
-        c.auxGPUIndex = 1
-        XCTAssertEqual(c.auxGPU(gpuCount: 2), 1)
-        XCTAssertNil(c.auxGPU(gpuCount: 1))    // slot gone (GPU unplugged)
-        c.auxGPUIndex = 0
-        XCTAssertNil(c.auxGPU(gpuCount: 2))    // same as main = split off
+        c.gpuIndex = primary.index
+        c.auxGPUIndex = secondary.index
+        XCTAssertEqual(c.auxGPU(in: devices), secondary.index)
+        XCTAssertNil(c.auxGPU(in: [primary, cuda]))
+        c.auxGPUIndex = cuda.index
+        XCTAssertNil(c.auxGPU(in: devices))
+        c.auxGPUIndex = primary.index
+        XCTAssertNil(c.auxGPU(in: devices))
         c.auxGPUIndex = -1
-        XCTAssertNil(c.auxGPU(gpuCount: 2))
+        XCTAssertNil(c.auxGPU(in: devices))
     }
 }
 
@@ -1587,10 +1658,13 @@ final class ServerSettingsTests: XCTestCase {
         XCTAssertEqual(ServerSettings.effectiveVramReserveMB(2_048, vramMB: 12_288), 2_048)
     }
 
-    func testSingleGPUSelectionPinsDeviceUnlessMultiGPUIsEnabled() {
+    func testSingleGPUSelectionPinsDeviceUnlessMultiGPUIsEnabled() throws {
+        guard let metal = ServerController.availableGPUs().first(where: \.isMetalDevice) else {
+            throw XCTSkip("No selectable Metal devices on this test host.")
+        }
         var s = makeSettings()
-        s.gpuIndex = 1
-        XCTAssertEqual(s.environment["GGML_METAL_DEVICE_INDEX"], "1")
+        s.gpuIndex = metal.index
+        XCTAssertEqual(s.environment["GGML_METAL_DEVICE_INDEX"], String(metal.index))
 
         s.multiGPU = true
         XCTAssertNil(s.environment["GGML_METAL_DEVICE_INDEX"],

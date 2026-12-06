@@ -201,18 +201,18 @@ struct VideoControls: View {
                                    "Repeat the same seed with the same prompt to reproduce a video. Change it to explore variations.")) {
                 TextField("", value: $seed, format: .number).workspaceTextField().frame(width: 140)
             }
-            if !hardware.gpus.isEmpty {
+            if !ServerController.availableGPUs().isEmpty {
                 settingRow("GPU",
                            help: loc.t("Qué GPU genera el vídeo. Con varias tarjetas conviene dejar libre la que pinta la pantalla.",
                                        "Which GPU generates the video. With several cards, leave the one driving the display free.")) {
-                    if hardware.gpus.count > 1 {
+                    if ServerController.availableGPUs().count > 1 || ServerController.availableGPUs().contains(where: \.isCUDA) {
                         Picker("", selection: $gpuIndex) {
                             Text(loc.t("Automática", "Automatic")).tag(-1)
-                            ForEach(Array(hardware.gpus.enumerated()), id: \.offset) { i, gpu in Text(gpu.name).tag(i) }
+                            ForEach(ServerController.availableGPUs()) { gpu in Text(gpu.pickerName).tag(gpu.index) }
                         }
                         .labelsHidden().frame(width: 140, alignment: .trailing)
                     } else {
-                        Text(hardware.gpus[0].name).font(.callout).foregroundStyle(.secondary)
+                        Text(ServerController.availableGPUs()[0].name).font(.callout).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
