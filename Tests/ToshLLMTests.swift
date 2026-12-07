@@ -1227,8 +1227,25 @@ final class ServerSettingsTests: XCTestCase {
     }
 
     func testContextChoicesFollowTheModel() {
-        XCTAssertEqual(ServerSettings.contextChoices(modelPath: "/nonexistent.gguf").last, 1048576)
+        let fallback = ServerSettings.contextChoices(modelPath: "/nonexistent.gguf")
+        XCTAssertEqual(fallback, [
+            4096, 8192, 16384, 32768, 65536, 98304,
+            131072, 163840, 196608, 229376, 262144, 393216, 524288, 1048576,
+        ])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 131072, from: 8192),
+                       [8192, 16384, 32768, 65536, 98304, 131072])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 262144, from: 8192),
+                       [8192, 16384, 32768, 65536, 98304, 131072, 163840, 196608, 229376, 262144])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 200000, from: 65536),
+                       [65536, 98304, 131072, 163840, 196608, 200000])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 0, from: 8192), [8192])
+
+        XCTAssertEqual(ServerSettings.contextLabel(98304), "96k")
+        XCTAssertEqual(ServerSettings.contextLabel(163840), "160k")
+        XCTAssertEqual(ServerSettings.contextLabel(196608), "192k")
+        XCTAssertEqual(ServerSettings.contextLabel(229376), "224k")
         XCTAssertEqual(ServerSettings.contextLabel(262144), "256k")
+        XCTAssertEqual(ServerSettings.contextLabel(393216), "384k")
         XCTAssertEqual(ServerSettings.contextLabel(1048576), "1M")
     }
 
