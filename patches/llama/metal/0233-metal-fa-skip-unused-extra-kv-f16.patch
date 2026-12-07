@@ -1,0 +1,70 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 8fed37d3..f0a7a269 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -6283,6 +6283,20 @@ bool ggml_metal_op_flash_attn_ext_use_vec(const ggml_tensor * op) {
+     return (ne01 < 20) && (ne00 % 32 == 0);
+ }
+ 
++// KV types supported by kernel_flash_attn_ext_kv_*_f16 (must match has_rows support).
++static bool ggml_metal_op_flash_attn_ext_kv_can_dequant_f16(enum ggml_type type) {
++    switch (type) {
++        case GGML_TYPE_Q4_0:
++        case GGML_TYPE_Q4_1:
++        case GGML_TYPE_Q5_0:
++        case GGML_TYPE_Q5_1:
++        case GGML_TYPE_Q8_0:
++            return true;
++        default:
++            return false;
++    }
++}
++
+ // ref: https://github.com/ggml-org/llama.cpp/pull/27390
+ // dequantize the quantized KV cache to F16 before running the F16 flash attention kernels
+ static bool ggml_metal_op_flash_attn_ext_use_kv_f16(const ggml_tensor * op) {
+@@ -6297,16 +6311,7 @@ static bool ggml_metal_op_flash_attn_ext_use_kv_f16(const ggml_tensor * op) {
+         return false;
+     }
+ 
+-    switch (op->src[1]->type) {
+-        case GGML_TYPE_Q4_0:
+-        case GGML_TYPE_Q4_1:
+-        case GGML_TYPE_Q5_0:
+-        case GGML_TYPE_Q5_1:
+-        case GGML_TYPE_Q8_0:
+-            return true;
+-        default:
+-            return false;
+-    }
++    return ggml_metal_op_flash_attn_ext_kv_can_dequant_f16(op->src[1]->type);
+ }
+ 
+ static bool ggml_metal_op_flash_attn_ext_use_tensor(const ggml_tensor * op, bool has_tensor) {
+@@ -6569,10 +6574,13 @@ size_t ggml_metal_op_flash_attn_ext_extra_tmp(const ggml_tensor * op) {
+ size_t ggml_metal_op_flash_attn_ext_extra_kv_f16(const ggml_tensor * op) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+ 
+-    // note: always reserve the temp buffer to avoid graph reallocations
+-    //if (!ggml_metal_op_flash_attn_ext_use_kv_f16(op)) {
+-    //    return 0;
+-    //}
++    // Reserve only for KV types that can run the dequant_kv pass into the F16 scratch buffer
++    // (note: rows_gather without dequant_kv gathers F16 rows into bid_rows/extra_rows instead).
++    // This check depends only on tensor type (not batch size), so it avoids graph reallocations
++    // between decode and prefill while skipping unused F16/BF16/F32/TurboQuant scratch allocations.
++    if (!ggml_metal_op_flash_attn_ext_kv_can_dequant_f16(op->src[1]->type)) {
++        return 0;
++    }
+ 
+     GGML_TENSOR_LOCALS( int32_t, ne2, op->src[2], ne);
+ 
+@@ -7217,7 +7225,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+     uint64_t nb23_attn = nb23;
+ 
+     if (dequant_kv) {
+-        assert(ggml_metal_op_flash_attn_ext_extra_kv_f16(op) != 0);
++        GGML_ASSERT(ggml_metal_op_flash_attn_ext_extra_kv_f16(op) != 0);
+ 
+         const bool v_is_view_of_k = ggml_metal_op_flash_attn_ext_v_is_view_of_k(op);
+ 
