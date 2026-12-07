@@ -16,6 +16,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **LLMs: the layer split across GPUs stays balanced on MoE models that open with a dense block (#219),** such as MiniCPM5.
 - **LLMs: a model outside the catalog is offered as many expert layers as its file has (#197, #209),** so a looped model like Inkling 2, with 24 blocks, no longer gets 48.
 - **LLMs: Dynamic MoE no longer counts the experts of the MTP block when the head is off or left out (#206),** which kept about half a GiB of RAM for nothing on Qwen3.x MoE models.
+- **LLMs: with a turbo cache, flash attention no longer sets aside an f16 copy of the cache it never uses,** which leaves that VRAM to the model. Contributed by [andruwa13](https://github.com/andruwa13) in [#221](https://github.com/engeldlgado/toshllm/pull/221).
 - **Chat: Regenerate, Continue and a queued message clear the error banner of the turn before (#204).**
 - **Chat: the context meter no longer drops while a turn is answered (#211);** it adds the new messages to the last count instead of falling back to an estimate from the text.
 
