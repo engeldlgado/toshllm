@@ -7,7 +7,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
-- **LLMs: Qwen 4 models load and run (#214).** On an RX 6700 XT with 32 GB of RAM, Qwen4-35B-A3B Q4_K_M reads a 1,600-token prompt at 637 tokens per second and generates 38 with Dynamic MoE, against 355 and 24 with the classic split of 25 expert layers on the CPU. The turbo KV cache works with it from an idea by [andruwa13](https://github.com/andruwa13) in [#217](https://github.com/engeldlgado/toshllm/pull/217).
+- **LLMs: Qwen 4 models load and run (#214).** On an RX 6700 XT with 32 GB of RAM, Qwen4-35B-A3B Q4_K_M reads a 1,600-token prompt at 530 to 640 tokens per second and generates 38 to 40 with Dynamic MoE, against 355 and 24 with the classic split of 25 expert layers on the CPU. The turbo KV cache works with it from an idea by [andruwa13](https://github.com/andruwa13) in [#217](https://github.com/engeldlgado/toshllm/pull/217).
 
 ### Improved
 
