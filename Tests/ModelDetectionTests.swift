@@ -764,6 +764,32 @@ final class ModelDetectionTests: XCTestCase {
         XCTAssertGreaterThan(counts[0], counts[1])
     }
 
+    func testLayerSplitMeasuresAMoELayerWhenTheFirstBlockIsDense() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // blk.0 carries a dense FFN and no experts, as in MiniCPM5 or DeepSeek.
+        let model = dir.appendingPathComponent("moe-dense-first.gguf")
+        try writeGGUFWithExpertDown(to: model, ne0: 2048, typeID: 12, blockCount: 40, leadingDense: true)
+
+        let flags = GGUFMetadataCache.tensorFlags(at: model.path)
+        XCTAssertGreaterThan(flags.expertBytesPerLayer, 0, "The expert bank of blk.1 has to be counted")
+
+        var settings = ServerSettings(
+            serverBinary: "/usr/bin/true", modelPath: model.path, port: 8080,
+            ngl: 99, ncmoe: 20, ctx: 4_096, threads: 6, flashAttn: "auto",
+            noMmap: true, jinja: true, vramReserveMB: 1_024, gpuIndex: -1,
+            extraArgs: "", cacheTypeK: "f16", cacheTypeV: "f16", mlock: false)
+        settings.gpuList = [0, 1]
+
+        let counts = try XCTUnwrap(settings.layerBalancedTensorSplit,
+                                   "A dense first block must not turn the balanced split off")
+        XCTAssertEqual(counts.reduce(0, +), 40)
+        XCTAssertGreaterThan(counts[0], counts[1])
+    }
+
     func testDraftsAreKeptOutOfThePickerByArchitecture() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -806,7 +832,7 @@ final class ModelDetectionTests: XCTestCase {
 
     private func writeGGUFWithExpertDown(
         to url: URL, ne0: UInt64, typeID: UInt32, withScale: Bool = false, blockCount: UInt32 = 1,
-        tensors: Bool = true
+        tensors: Bool = true, leadingDense: Bool = false
     ) throws {
         var data = Data("GGUF".utf8)
         func appendUInt32(_ value: UInt32) {
@@ -828,7 +854,7 @@ final class ModelDetectionTests: XCTestCase {
         }
 
         appendUInt32(3)
-        appendUInt64(tensors ? (withScale ? 3 : 2) : 0)
+        appendUInt64(tensors ? (withScale ? 3 : 2) + (leadingDense ? 1 : 0) : 0)
         appendUInt64(2)
         appendString("qwen3moe.expert_count")
         appendUInt32(4)
@@ -837,9 +863,12 @@ final class ModelDetectionTests: XCTestCase {
         appendUInt32(4)
         appendUInt32(blockCount)
         if tensors {
-            appendTensor("blk.0.ffn_down_exps.weight", [ne0, 2048, 128], typeID)
-            appendTensor("blk.0.attn_output.weight", [2048, 2048], typeID)
-            if withScale { appendTensor("blk.0.ffn_down_exps.scale", [128], 0) }
+            // a leading dense block moves the first expert bank to blk.1
+            let moe = leadingDense ? "blk.1." : "blk.0."
+            if leadingDense { appendTensor("blk.0.ffn_down.weight", [ne0, 2048], typeID) }
+            appendTensor(moe + "ffn_down_exps.weight", [ne0, 2048, 128], typeID)
+            appendTensor(moe + "attn_output.weight", [2048, 2048], typeID)
+            if withScale { appendTensor(moe + "ffn_down_exps.scale", [128], 0) }
         }
         try data.write(to: url)
     }
