@@ -547,6 +547,11 @@ final class ChatStore: ObservableObject {
 
     nonisolated static func contextReading(_ c: Conversation, toolTokens: Int) -> (tokens: Int, estimated: Bool) {
         if let used = current(c) { return (used, false) }
+        // a count from before the newest messages still holds everything they follow: only those are estimated, so
+        // the meter does not drop to the text estimate while a turn is being answered
+        if let used = c.contextUsed, used > 0, let at = c.contextUsedAt, at < c.messages.count {
+            return (used + c.messages[at...].reduce(0) { $0 + $1.estimatedTokens }, true)
+        }
         return (contextEstimate(c) + toolTokens, true)
     }
 

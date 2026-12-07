@@ -35,11 +35,14 @@ final class ContextBudgetTests: XCTestCase {
         let exact = ChatStore.contextReading(conversation(messages, used: 900), toolTokens: 0)
         XCTAssertEqual(exact.tokens, 900)
         XCTAssertFalse(exact.estimated)
-        // a turn the server did not count, such as an agent's answer by rules, leaves the count behind
-        let stale = ChatStore.contextReading(conversation(messages + turns(1, size: 400), used: 900, at: 4),
-                                             toolTokens: 0)
+        // a turn the server did not count yet, such as the one being answered, adds its estimate to the count
+        let added = turns(1, size: 400)
+        let stale = ChatStore.contextReading(conversation(messages + added, used: 900, at: 4), toolTokens: 0)
         XCTAssertTrue(stale.estimated)
-        XCTAssertEqual(stale.tokens, ChatStore.contextEstimate(conversation(messages + turns(1, size: 400))))
+        XCTAssertEqual(stale.tokens, 900 + added.reduce(0) { $0 + $1.estimatedTokens })
+        // a count larger than the text estimate, as with tool results and templates, does not fall back to it
+        let long = ChatStore.contextReading(conversation(messages + added, used: 120_000, at: 4), toolTokens: 0)
+        XCTAssertGreaterThan(long.tokens, 120_000)
     }
 
     func testANoughtFromTheServerNeverHidesAFullConversation() {
