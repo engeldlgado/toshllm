@@ -1033,6 +1033,20 @@ final class ServerSettingsTests: XCTestCase {
         try data.write(to: url)
     }
 
+    func testEstimatedSpecCountsTheFilesOwnBlocks() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // --n-cpu-moe counts the file's blocks: 40 here, not a guess of 48, and an MTP block is not one of them
+        let plain = dir.appendingPathComponent("moe.gguf")
+        try writeMinimalMoEGGUF(plain)
+        XCTAssertEqual(ModelSpec.estimated(fileBytes: 20_000_000_000, isMoE: true, path: plain.path).layers, 40)
+        let mtp = dir.appendingPathComponent("moe-mtp.gguf")
+        try writeMinimalMoEGGUF(mtp, extra: [("qwen35moe.nextn_predict_layers", 1)])
+        XCTAssertEqual(ModelSpec.estimated(fileBytes: 20_000_000_000, isMoE: true, path: mtp.path).layers, 39)
+    }
+
     func testSlotsShareOneContextUnlessSeparated() {
         var s = makeSettings()
         s.parallelSlots = 4
