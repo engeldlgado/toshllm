@@ -1,0 +1,316 @@
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index c49c0120..719f521e 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -7,7 +7,9 @@
+ 
+ #include <algorithm>
+ #include <cassert>
++#include <cerrno>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <map>
+@@ -900,6 +902,32 @@ llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_
+     return res;
+ }
+ 
++// a turbo cache keeps K in the WHT-rotated basis, and only a backend with turbo-aware copy
++// kernels (Metal: kernel_cpy_turbo*_f32 and kernel_cpy_f32_turbo*, which apply the inverse and the
++// forward WHT around RoPE) can shift it. ggml's generic copy goes through the type traits, whose
++// turbo dequant deliberately stays rotated, so a CPU-placed copy would rotate twice
++static bool shift_copies_on_device(ggml_backend_sched_t sched, ggml_cgraph * gf) {
++    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
++        ggml_tensor * node = ggml_graph_node(gf, i);
++
++        if (node->op != GGML_OP_CPY || node->src[0] == nullptr) {
++            continue;
++        }
++        if (!llama_kv_type_is_turbo(node->src[0]->type) && !llama_kv_type_is_turbo(node->type)) {
++            continue;
++        }
++
++        ggml_backend_t backend = ggml_backend_sched_get_tensor_backend(sched, node);
++        ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
++
++        if (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
++            return false;
++        }
++    }
++
++    return true;
++}
++
+ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_copy_info & sc_info) {
+     // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
+     if (other) {
+@@ -952,26 +980,73 @@ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_co
+                 std::any_of(layers.begin(), layers.end(), [&](const auto & layer) {
+                     return hparams.has_rope(layer.il);
+                 })) {
+-            ggml_backend_sched_reset(sched);
++            // stage the shift one chunk of cells at a time. a whole-cache shift keeps one F32 copy
++            // of the entire cache per layer alive (n_ctx * n_embd_k_gqa * 4 B, ~11 of them: 704 MiB
++            // at 32K context and 4.2 GiB at 192K), which no discrete card can hold next to the
++            // weights. the chunk keeps the same buffers bound to 2048 cells
++            static const uint32_t n_chunk_cells = []() {
++                const char * env = std::getenv("LLAMA_KV_SHIFT_CHUNK");
++                if (env == nullptr || env[0] == '\0') {
++                    return (uint32_t) 2048;
++                }
++                char * end = nullptr;
++                errno = 0;
++                const long long v = std::strtoll(env, &end, 10);
++                if (errno != 0 || end == env || *end != '\0' || v <= 0) {
++                    return (uint32_t) 2048;
++                }
++                return (uint32_t) std::min<long long>(v, std::numeric_limits<int32_t>::max());
++            }();
+ 
+-            auto * res = lctx->get_gf_res_reserve();
++            const bool shift_turbo = llama_kv_type_is_turbo(type_k());
+ 
+-            res->reset();
++            for (uint32_t s = 0; s < n_stream; ++s) {
++                auto & cells = v_cells[s];
+ 
+-            auto * gf = build_graph_shift(res, lctx);
+-            if (!ggml_backend_sched_alloc_graph(sched, gf)) {
+-                LLAMA_LOG_ERROR("%s: failed to allocate compute graph for K-shift\n", __func__);
+-                return updated;
+-            }
++                for (uint32_t c0 = 0; c0 < cells.size(); c0 += n_chunk_cells) {
++                    const uint32_t cnt = std::min<uint32_t>(n_chunk_cells, cells.size() - c0);
+ 
+-            res->set_inputs(nullptr);
++                    // skip the chunks that hold nothing to shift
++                    bool needs_shift = false;
++                    for (uint32_t i = 0; i < cnt && !needs_shift; ++i) {
++                        needs_shift = !cells.is_empty(c0 + i) && cells.get_shift(c0 + i) != 0;
++                    }
++                    if (!needs_shift) {
++                        continue;
++                    }
+ 
+-            if (lctx->graph_compute(gf, false) != GGML_STATUS_SUCCESS) {
+-                LLAMA_LOG_ERROR("%s: failed to compute K-shift\n", __func__);
+-                return updated;
+-            }
++                    ggml_backend_sched_reset(sched);
++
++                    auto * res = lctx->get_gf_res_reserve();
+ 
+-            updated = true;
++                    res->reset();
++
++                    auto * gf = build_graph_shift(res, lctx, s, c0, cnt);
++                    if (!ggml_backend_sched_alloc_graph(sched, gf)) {
++                        LLAMA_LOG_ERROR("%s: failed to allocate compute graph for K-shift\n", __func__);
++                        return updated;
++                    }
++
++                    if (shift_turbo && !shift_copies_on_device(sched, gf)) {
++                        GGML_ABORT("K-shift of a TURBO* cache needs the backend's turbo-aware copy: "
++                                   "ggml's CPU copy dequantizes into the WHT-rotated basis and quantizes "
++                                   "back with the forward WHT, so a CPU-placed copy rotates twice and "
++                                   "silently corrupts the cache. keep this cache on the GPU backend, or "
++                                   "use f16/q8_0 for a cache that has to be shifted on the CPU");
++                    }
++
++                    res->set_inputs(nullptr);
++
++                    if (lctx->graph_compute(gf, false) != GGML_STATUS_SUCCESS) {
++                        LLAMA_LOG_ERROR("%s: failed to compute K-shift\n", __func__);
++                        return updated;
++                    }
++
++                    cells.reset_shift(c0, c0 + cnt);
++
++                    updated = true;
++                }
++            }
+         }
+ 
+         for (uint32_t s = 0; s < n_stream; ++s) {
+@@ -1733,17 +1808,20 @@ void llama_kv_cache::set_input_v_idxs(ggml_tensor * dst, const llama_ubatch * ub
+     }
+ }
+ 
+-void llama_kv_cache::set_input_k_shift(ggml_tensor * dst) const {
++void llama_kv_cache::set_input_k_shift(ggml_tensor * dst, uint32_t strm, uint32_t c0, uint32_t cnt) const {
+     GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
++    GGML_ASSERT(strm < n_stream);
+ 
+     int32_t * data = (int32_t *) dst->data;
+ 
+-    for (uint32_t s = 0; s < n_stream; ++s) {
+-        const auto & cells = v_cells[s];
++    const auto & cells = v_cells[strm];
+ 
+-        for (uint32_t i = 0; i < cells.size(); ++i) {
+-            data[s*cells.size() + i] = cells.is_empty(i) ? 0 : cells.get_shift(i);
+-        }
++    GGML_ASSERT(c0 + cnt <= cells.size());
++    GGML_ASSERT((uint64_t) ggml_nelements(dst) == (uint64_t) cnt);
++
++    // one chunk of one stream: the shift of the cells [c0, c0 + cnt)
++    for (uint32_t i = 0; i < cnt; ++i) {
++        data[i] = cells.is_empty(c0 + i) ? 0 : cells.get_shift(c0 + i);
+     }
+ }
+ 
+@@ -2229,9 +2307,17 @@ ggml_tensor * llama_kv_cache::build_rope_shift(
+         tmp = ggml_div(ctx, tmp, rp.k_norm);
+     }
+ 
+-    tmp = ggml_rope_ext(ctx, tmp,
+-            shift, rp.factors, rp.n_rot, rope_type, rp.n_ctx_orig, rp.freq_base, rp.freq_scale,
+-            rp.ext_factor, rp.attn_factor, rp.beta_fast, rp.beta_slow);
++    // the simple route (no rotation, no k-norm, no extra offset) rotates the staged chunk in place:
++    // a second F32 copy of the chunk per layer is exactly what the chunked shift is there to avoid
++    const bool rope_inplace = rot == nullptr && rp.k_norm == nullptr && rp.n_offs == 0;
++
++    tmp = rope_inplace
++        ? ggml_rope_ext_inplace(ctx, tmp,
++                shift, rp.factors, rp.n_rot, rope_type, rp.n_ctx_orig, rp.freq_base, rp.freq_scale,
++                rp.ext_factor, rp.attn_factor, rp.beta_fast, rp.beta_slow)
++        : ggml_rope_ext(ctx, tmp,
++                shift, rp.factors, rp.n_rot, rope_type, rp.n_ctx_orig, rp.freq_base, rp.freq_scale,
++                rp.ext_factor, rp.attn_factor, rp.beta_fast, rp.beta_slow);
+     if (rp.n_offs > 0) {
+         tmp = ggml_rope_set_offset(tmp, rp.n_offs);
+     }
+@@ -2250,34 +2336,44 @@ ggml_tensor * llama_kv_cache::build_rope_shift(
+ 
+ class llm_graph_input_k_shift : public llm_graph_input_i {
+ public:
+-    llm_graph_input_k_shift(const llama_kv_cache * kv_self) : kv_self(kv_self) {}
++    llm_graph_input_k_shift(const llama_kv_cache * kv_self, uint32_t strm, uint32_t c0, uint32_t cnt)
++        : kv_self(kv_self), strm(strm), c0(c0), cnt(cnt) {}
+     virtual ~llm_graph_input_k_shift() = default;
+ 
+     void set_input(const llama_ubatch * ubatch) override;
+ 
+-    ggml_tensor * k_shift; // I32 [kv_size*n_stream]
++    ggml_tensor * k_shift; // I32 [cnt] - the pending shift of the cells [c0, c0 + cnt) of stream strm
+ 
+     const llama_kv_cache * kv_self;
++
++    const uint32_t strm;
++    const uint32_t c0;
++    const uint32_t cnt;
+ };
+ 
+ void llm_graph_input_k_shift::set_input(const llama_ubatch * ubatch) {
+     GGML_UNUSED(ubatch);
+ 
+     if (k_shift && k_shift->buffer) {
+-        kv_self->set_input_k_shift(k_shift);
++        kv_self->set_input_k_shift(k_shift, strm, c0, cnt);
+     }
+ }
+ 
+-ggml_cgraph * llama_kv_cache::build_graph_shift(llm_graph_result * res, llama_context * lctx) const {
++ggml_cgraph * llama_kv_cache::build_graph_shift(llm_graph_result * res, llama_context * lctx, uint32_t strm, uint32_t c0, uint32_t cnt) const {
+     // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
+     GGML_ASSERT(!other);
++    GGML_ASSERT(strm < n_stream);
++    GGML_ASSERT(cnt > 0);
+ 
+     auto * ctx = res->get_ctx();
+     auto * gf  = res->get_gf();
+ 
+-    auto inp = std::make_unique<llm_graph_input_k_shift>(this);
++    auto inp = std::make_unique<llm_graph_input_k_shift>(this, strm, c0, cnt);
+ 
+-    inp->k_shift = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, (int64_t) get_size()*n_stream);
++    /// the shift is staged one chunk of cells at a time: a whole-cache shift keeps one F32 copy of
++    /// the entire cache per layer alive in the compute buffer (n_ctx * n_embd_k_gqa * 4 B each,
++    /// ~11 of them), which does not fit on a discrete card at long context
++    inp->k_shift = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, (int64_t) cnt);
+     ggml_set_input(inp->k_shift);
+ 
+     const auto & cparams = lctx->get_cparams();
+@@ -2289,7 +2385,16 @@ ggml_cgraph * llama_kv_cache::build_graph_shift(llm_graph_result * res, llama_co
+             continue;
+         }
+ 
+-        ggml_tensor * cur = build_rope_shift(cparams, ctx, layer.k, inp->k_shift, layer.k_rot, il);
++        GGML_ASSERT(strm < (uint32_t) layer.k->ne[2]);
++        GGML_ASSERT(c0 + cnt <= (uint32_t) layer.k->ne[1]);
++
++        // the cells [c0, c0 + cnt) of this stream. a view carries its offset, so the backends
++        // read and write this range instead of the whole cache
++        ggml_tensor * k = ggml_view_2d(ctx, layer.k,
++                layer.k->ne[0], cnt, layer.k->nb[1],
++                (size_t) strm*layer.k->nb[2] + (size_t) c0*layer.k->nb[1]);
++
++        ggml_tensor * cur = build_rope_shift(cparams, ctx, k, inp->k_shift, layer.k_rot, il);
+ 
+         ggml_build_forward_expand(gf, cur);
+     }
+@@ -3174,8 +3279,8 @@ std::vector<ggml_tensor *> llama_kv_cache_context::get_v_rot() const {
+     return kv->get_v_rot();
+ }
+ 
+-void llama_kv_cache_context::set_input_k_shift(ggml_tensor * dst) const {
+-    kv->set_input_k_shift(dst);
++void llama_kv_cache_context::set_input_k_shift(ggml_tensor * dst, uint32_t strm, uint32_t c0, uint32_t cnt) const {
++    kv->set_input_k_shift(dst, strm, c0, cnt);
+ }
+ 
+ void llama_kv_cache_context::set_input_k_idxs(ggml_tensor * dst, const llama_ubatch * ubatch) const {
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index fb5ec1b5..63dc4f29 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -246,7 +246,7 @@ public:
+     void set_input_k_idxs(ggml_tensor * dst, const llama_ubatch * ubatch, const slot_info & sinfo) const;
+     void set_input_v_idxs(ggml_tensor * dst, const llama_ubatch * ubatch, const slot_info & sinfo) const;
+ 
+-    void set_input_k_shift(ggml_tensor * dst) const;
++    void set_input_k_shift(ggml_tensor * dst, uint32_t strm, uint32_t c0, uint32_t cnt) const;
+ 
+     void set_input_attn_mask (const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const;
+     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
+@@ -361,7 +361,10 @@ private:
+ 
+     ggml_cgraph * build_graph_shift(
+                llm_graph_result * res,
+-                  llama_context * lctx) const;
++                  llama_context * lctx,
++                       uint32_t   strm,
++                       uint32_t   c0,
++                       uint32_t   cnt) const;
+ 
+     struct cell_ranges_t {
+         uint32_t strm;
+@@ -455,7 +458,7 @@ public:
+     void set_input_k_idxs(ggml_tensor * dst, const llama_ubatch * ubatch) const;
+     void set_input_v_idxs(ggml_tensor * dst, const llama_ubatch * ubatch) const;
+ 
+-    void set_input_k_shift   (ggml_tensor * dst) const;
++    void set_input_k_shift   (ggml_tensor * dst, uint32_t strm, uint32_t c0, uint32_t cnt) const;
+     void set_input_attn_mask (const llm_attn_mask & attn_mask, const llama_ubatch * ubatch, bool causal_attn) const;
+     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
+     void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
+diff --git a/src/llama-kv-cells.h b/src/llama-kv-cells.h
+index 85a8e0f7..725ab184 100644
+--- a/src/llama-kv-cells.h
++++ b/src/llama-kv-cells.h
+@@ -95,6 +95,14 @@ public:
+         }
+     }
+ 
++    void reset_shift(uint32_t c0, uint32_t c1) {
++        assert(c0 <= c1 && c1 <= shift.size());
++
++        for (uint32_t i = c0; i < c1; ++i) {
++            shift[i] = 0;
++        }
++    }
++
+     uint32_t size() const {
+         return pos.size();
+     }
