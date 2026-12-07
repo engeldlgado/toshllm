@@ -953,6 +953,7 @@ final class ChatStore: ObservableObject {
               conversations[i].messages.last?.role == "assistant" else { return }
         let path = Array(conversations[i].messages.dropLast())
         beginAlternativeBranch(conversationIndex: i, messages: path)
+        lastError = nil
         stream(into: i, port: port, temperature: temperature, maxTokens: maxTokens,
                system: system, thinking: thinking, sampling: sampling, modalities: modalities)
     }
@@ -963,6 +964,7 @@ final class ChatStore: ObservableObject {
                           modalities: ModelModalities? = nil) {
         guard !generating, let i = currentIndex,
               conversations[i].messages.last?.role == "assistant" else { return }
+        lastError = nil
         stream(into: i, port: port, temperature: temperature, maxTokens: maxTokens,
                system: system, thinking: thinking,
                sampling: sampling, modalities: modalities,
@@ -1776,6 +1778,7 @@ final class ChatStore: ObservableObject {
             role: "user", content: queued.text,
             attachments: queued.attachments.isEmpty ? nil : queued.attachments,
             imageURIs: queued.imageURIs.isEmpty ? nil : queued.imageURIs))
+        lastError = nil
         stream(into: i, port: context.port, temperature: context.temperature,
                maxTokens: context.maxTokens, system: context.system, thinking: context.thinking,
                sampling: context.sampling, modalities: context.modalities)
