@@ -1,0 +1,225 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index ebb3f927..dabbca85 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -5477,18 +5477,26 @@ static int ggml_metal_op_flash_attn_ext_n_kv_max_sparse(const ggml_tensor * op)
+         return 0;
+     }
+ 
+-    switch (op->src[1]->type) {
+-        case GGML_TYPE_F16:
+-        case GGML_TYPE_BF16:
+-        case GGML_TYPE_F32:
+-        case GGML_TYPE_Q4_0:
+-        case GGML_TYPE_Q4_1:
+-        case GGML_TYPE_Q5_0:
+-        case GGML_TYPE_Q5_1:
+-        case GGML_TYPE_Q8_0:
+-            break;
+-        default:
+-            return 0;
++    auto type_ok = [](enum ggml_type t) {
++        switch (t) {
++            case GGML_TYPE_F16:
++            case GGML_TYPE_BF16:
++            case GGML_TYPE_F32:
++            case GGML_TYPE_Q4_0:
++            case GGML_TYPE_Q4_1:
++            case GGML_TYPE_Q5_0:
++            case GGML_TYPE_Q5_1:
++            case GGML_TYPE_Q8_0:
++            case GGML_TYPE_TURBO2_0:
++            case GGML_TYPE_TURBO3_0:
++            case GGML_TYPE_TURBO4_0:
++                return true;
++            default:
++                return false;
++        }
++    };
++    if (!type_ok(op->src[1]->type) || !type_ok(op->src[2]->type)) {
++        return 0;
+     }
+ 
+     return n_kv_max;
+@@ -5839,10 +5847,23 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+     const bool fa_amd_width_ok = props_dev->simd_width == 32
+         ? props_dev->has_simdgroup_reduction
+         : props_dev->wave64_decode;
+-    // sparse attention (QSA / DeepSeek-V4): the mask already carries the selection, the
+-    // index kernel compacts it and the vec kernel walks the list instead of the whole cache
++    // sparse QSA/MLA: compact mask once and walk selected KV rows instead of the whole cache
+     const int amd_n_kv_max = ggml_metal_op_flash_attn_ext_n_kv_max_sparse(op);
+-    const bool amd_sparse  = amd_n_kv_max > 0 && ne01 == 1;
++    static const int64_t amd_sparse_pf_min_kv_env = []() {
++        const char * s = TOSH_ENV("TOSH_FA_SPARSE_PF_MIN_KV");
++        return s ? (int64_t) atoll(s) : (int64_t) -1;
++    }();
++    const int64_t amd_sparse_pf_min_kv = amd_sparse_pf_min_kv_env >= 0
++        ? amd_sparse_pf_min_kv_env
++        : std::max<int64_t>(8192, 4LL * amd_n_kv_max);
++    const bool amd_sparse_pf = amd_n_kv_max > 0 &&
++                               ne01 > 1 &&
++                               ne31 >= ne01 &&
++                               op->src[1]->type != GGML_TYPE_F32 &&
++                               op->src[2]->type != GGML_TYPE_F32 &&
++                               ne11 >= amd_sparse_pf_min_kv &&
++                               TOSH_ENV("TOSH_FA_SPARSE_PF_DISABLE") == NULL;
++    const bool amd_sparse  = amd_n_kv_max > 0 && (ne01 == 1 || amd_sparse_pf);
+     const int amd_n_kv_pad = amd_sparse ? GGML_PAD(amd_n_kv_max, OP_FLASH_ATTN_EXT_VEC_NCPSG) : 0;
+ 
+     if (TOSH_ENV("TOSH_FA_AMD") != NULL && fa_amd_pipeline[0] != '\0' &&
+@@ -5912,7 +5933,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+                     (int) ne00, (int) ne20, (int) ne01, (int) fa_pf_head_ok,
+                     ggml_type_name(op->src[1]->type), ggml_type_name(op->src[2]->type));
+         }
+-        if ((props_dev->simd_width == 32 || props_dev->simd_width == 64) &&
++        if (!amd_sparse && (props_dev->simd_width == 32 || props_dev->simd_width == 64) &&
+             ne01 >= 32 && fa_pf_head_ok && TOSH_ENV("TOSH_FA_PF_DISABLE") == NULL) {
+             char fa_pf_pipeline[80];
+             bool fa_pf_asym = false;
+@@ -6021,7 +6042,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+ 
+         // prefill goes to the tile kernel (K/V shared across 16 queries);
+         // decode keeps the per-query vec kernel
+-        if (ne01 >= 16 && TOSH_ENV("TOSH_FA_TILE_DISABLE") == NULL) {
++        if (!amd_sparse && ne01 >= 16 && TOSH_ENV("TOSH_FA_TILE_DISABLE") == NULL) {
+             char fa_tile_pipeline[80];
+             if (ne20 != ne00) {
+                 // MLA heads carry the value width in the name: 576/512 and 320/256
+@@ -6115,14 +6136,15 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         }();
+         const int64_t wg_dk64_min_kv = wg_dk64_env >= 0 ? wg_dk64_env
+                                      : (props_dev->simd_width == 64 ? ggml_metal_fa_wg_dk64_min_kv_w64(ne02, ne12) : 0);
++        const int64_t amd_eff_kv = amd_sparse ? amd_n_kv_pad : ne11;
+         const bool wg_dk64 = ne00 == 64 && ne20 == 64 && wg_dk128_width_ok &&
+-                             wg_dk64_min_kv > 0 && ne11 >= wg_dk64_min_kv;
++                             wg_dk64_min_kv > 0 && amd_eff_kv >= wg_dk64_min_kv;
+         const bool wg_dk128 = (ne00 == 128 && ne20 == 128 && wg_dk128_width_ok &&
+-                               wg_dk128_min_kv > 0 && ne11 >= wg_dk128_min_kv) || wg_dk64;
++                               wg_dk128_min_kv > 0 && amd_eff_kv >= wg_dk128_min_kv) || wg_dk64;
+         const int fa_amd_nwg =
+             (wg_wide_head || wg_dk128) && ne01 == 1 && !has_sinks &&
+             (props_dev->simd_width == 32 || props_dev->simd_width == 64) &&
+-            (wg_dk128 || ne11 >= 1024) &&
++            (wg_dk128 || amd_eff_kv >= 1024) &&
+             TOSH_ENV("TOSH_FA_WG_DISABLE") == NULL ? 32 : 1;
+ 
+         char fa_amd_wg_pipeline[96];
+@@ -6133,6 +6155,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         // sparse: build the compacted index list first, on the same encoder
+         ggml_metal_buffer_id bid_amd_idx = bid_tmp;
+         if (amd_sparse) {
++            GGML_ASSERT(ne30 == ne11);
+             bid_amd_idx.offs += ggml_metal_op_flash_attn_ext_extra_tmp(op)
+                               + ggml_metal_op_flash_attn_ext_extra_kv_f16(op);
+ 
+diff --git a/ggml/src/ggml-metal/kernels/fa.metal b/ggml/src/ggml-metal/kernels/fa.metal
+index c02e45e2..d5a26f2f 100644
+--- a/ggml/src/ggml-metal/kernels/fa.metal
++++ b/ggml/src/ggml-metal/kernels/fa.metal
+@@ -820,6 +820,7 @@ kernel void kernel_flash_attn_ext_pf_amd(
+     threadgroup half sq [BQ*SQS];
+     threadgroup half skv[SKV];     // K rows first, then V transposed over the same memory
+     threadgroup half sp [BQ*SVS];  // softmax weights
++    threadgroup uchar sh_any_qg[NQG];
+ 
+     const short kg = tiitg % 16;
+     const short qg = tiitg / 16;
+@@ -871,7 +872,7 @@ kernel void kernel_flash_attn_ext_pf_amd(
+     for (int j0 = 0; j0 < args.ne11; j0 += BK) {
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+-        // mask and K read together so their loads overlap
++        // check the mask before dequantizing K/V so empty tiles skip memory traffic
+         half  mv[NQR][NKC];
+         float any = 1.0f;
+         if (args.has_mask) {
+@@ -884,6 +885,23 @@ kernel void kernel_flash_attn_ext_pf_amd(
+                     any = max(any, (float) x > -1e30f ? 1.0f : 0.0f);
+                 }
+             }
++            for (ushort o = 1; o < 16; o <<= 1) {
++                any = max(any, simd_shuffle_xor(any, o));
++            }
++            if (kg == 0) {
++                sh_any_qg[qg] = (any > 0.0f) ? 1 : 0;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            bool any_tg = false;
++            for (short q = 0; q < NQG; ++q) {
++                if (sh_any_qg[q] != 0) {
++                    any_tg = true;
++                    break;
++                }
++            }
++            if (!any_tg) {
++                continue;
++            }
+         }
+ 
+         for (short c = tiitg; c < BK*DK4; c += NT) {
+@@ -899,9 +917,6 @@ kernel void kernel_flash_attn_ext_pf_amd(
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+         // skip is per query group; the loads and barriers below stay uniform
+-        for (ushort o = 1; o < 16; o <<= 1) {
+-            any = max(any, simd_shuffle_xor(any, o));
+-        }
+         if (any > 0.0f) {
+ 
+         float sc[NQR][NKC];
+diff --git a/ggml/src/ggml-metal/kernels/fa_w64.metal b/ggml/src/ggml-metal/kernels/fa_w64.metal
+index c969b892..9a9d081e 100644
+--- a/ggml/src/ggml-metal/kernels/fa_w64.metal
++++ b/ggml/src/ggml-metal/kernels/fa_w64.metal
+@@ -42,6 +42,7 @@ kernel void kernel_flash_attn_ext_pf_amd_w64(
+     threadgroup half sq [BQ*SQS];
+     threadgroup half skv[SKV];     // K rows first, then V transposed over the same memory
+     threadgroup half sp [BQ*SVS];  // softmax weights
++    threadgroup uchar sh_any_qg[NQG];
+ 
+     const short kg = tiitg % LG;
+     const short qg = tiitg / LG;
+@@ -93,7 +94,7 @@ kernel void kernel_flash_attn_ext_pf_amd_w64(
+     for (int j0 = 0; j0 < args.ne11; j0 += BK) {
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+-        // mask and K read together so their loads overlap
++        // check the mask before dequantizing K/V so empty tiles skip memory traffic
+         half  mv[NQR][NKC];
+         float any = 1.0f;
+         if (args.has_mask) {
+@@ -106,6 +107,23 @@ kernel void kernel_flash_attn_ext_pf_amd_w64(
+                     any = max(any, (float) x > -1e30f ? 1.0f : 0.0f);
+                 }
+             }
++            for (ushort o = 1; o < LG; o <<= 1) {
++                any = max(any, simd_shuffle_xor(any, o));
++            }
++            if (kg == 0) {
++                sh_any_qg[qg] = (any > 0.0f) ? 1 : 0;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            bool any_tg = false;
++            for (short q = 0; q < NQG; ++q) {
++                if (sh_any_qg[q] != 0) {
++                    any_tg = true;
++                    break;
++                }
++            }
++            if (!any_tg) {
++                continue;
++            }
+         }
+ 
+         for (short c = tiitg; c < BK*DK4; c += NT) {
+@@ -121,9 +139,6 @@ kernel void kernel_flash_attn_ext_pf_amd_w64(
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+         // skip is per query group; the loads and barriers below stay uniform
+-        for (ushort o = 1; o < LG; o <<= 1) {
+-            any = max(any, simd_shuffle_xor(any, o));
+-        }
+         if (any > 0.0f) {
+ 
+         float sc[NQR][NKC];
