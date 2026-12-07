@@ -9,6 +9,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 - **LLMs: Qwen 4 models load and run (#214).** On an RX 6700 XT with 32 GB of RAM, Qwen4-35B-A3B Q4_K_M reads a 1,600-token prompt at 637 tokens per second and generates 38 with Dynamic MoE, against 355 and 24 with the classic split of 25 expert layers on the CPU. The turbo KV cache works with it from an idea by [andruwa13](https://github.com/andruwa13) in [#217](https://github.com/engeldlgado/toshllm/pull/217).
 
+### Improved
+
+- **LLMs on Radeon RX 6000 cards: Qwen3.5 generates 2% more tokens per second with the updated engine.** On an RX 6700 XT, Qwen3.5-4B Q4_K_M goes from 92.2 to 94.3 t/s, and the other models measured stay within 1%.
+
 ### Fixed
 
 - **The engine builds from source with a macOS 12 or 13 SDK.** Contributed by [graydini](https://github.com/graydini) in [#149](https://github.com/engeldlgado/toshllm/pull/149).
