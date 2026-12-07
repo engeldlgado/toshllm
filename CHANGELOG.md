@@ -11,6 +11,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 - **Chat: a finite reasoning effort leaves room for the answer,** so High no longer spends the whole reply limit thinking, and a turn that ends with no visible text asks once more for the answer, without reasoning or tools, instead of ending on a notice. Minimal shows its 128-token budget. Contributed by [andruwa13](https://github.com/andruwa13) in [#194](https://github.com/engeldlgado/toshllm/pull/194).
 - **LLMs: under the automatic memory plan, saved conversation caches keep a folder of their own (#200),** apart from the one for hand-picked cache types, and the log header shows the flash attention value the engine was given.
 - **LLMs: Dynamic MoE is no longer planned for a model whose experts have no gate, such as Nemotron-H (#195),** which failed at start with "no expert bank". When Dynamic MoE is chosen by hand for one of those, or for a looped model like Inkling 2, the plan falls back to what Auto would pick instead of finding no configuration.
+- **LLMs: a streaming request that waited past the ping interval no longer gets a `data: null` line before its first chunk (#215),** which stopped clients that read every data line as JSON.
+- **LLMs: with an API key set, the engine's web page loads again and asks for the key (#213),** instead of staying blank.
+- **LLMs: the layer split across GPUs stays balanced on MoE models that open with a dense block (#219),** such as MiniCPM5.
+- **LLMs: a model outside the catalog is offered as many expert layers as its file has (#197, #209),** so a looped model like Inkling 2, with 24 blocks, no longer gets 48.
+- **LLMs: Dynamic MoE no longer counts the experts of the MTP block when the head is off or left out (#206),** which kept about half a GiB of RAM for nothing on Qwen3.x MoE models.
+- **Chat: Regenerate, Continue and a queued message clear the error banner of the turn before (#204).**
+- **Chat: the context meter no longer drops while a turn is answered (#211);** it adds the new messages to the last count instead of falling back to an estimate from the text.
 
 ## [0.88.2] - 2026-11-26
 
