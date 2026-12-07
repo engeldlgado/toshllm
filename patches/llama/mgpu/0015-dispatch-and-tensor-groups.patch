@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index 42f4e3752..60dc520ea 100644
+index 5e19dfcdba..b6d4b24d6c 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -249,22 +249,24 @@ ggml_backend_dev_t ggml_backend_meta_device(
+@@ -254,22 +254,24 @@ ggml_backend_dev_t ggml_backend_meta_device(
  //
  
  struct ggml_backend_meta_buffer_type_context {
@@ -29,7 +29,7 @@ index 42f4e3752..60dc520ea 100644
          return simple_bufts < other.simple_bufts;
      }
  };
-@@ -520,16 +522,39 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co
+@@ -525,16 +527,39 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(co
  static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
          ggml_backend_meta_simple_tensor_container & stc, const struct ggml_tensor * tensor, bool assume_sync) {
      // FIXME Currently this function preserves/erases the information in n_segments and nr in an inconsistent way.
@@ -65,11 +65,11 @@ index 42f4e3752..60dc520ea 100644
          if (a.axis != b.axis) {
              return false;
          }
-         for (size_t j = 0; j < n_bufs; j++) {
-             int64_t sum_a = 0;
-             for (size_t s = 0; s < a.n_segments; s++) {
-                 sum_a += a.ne[s*n_bufs + j] * a.nr[s];
-@@ -583,16 +608,27 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+         if (a.axis == GGML_BACKEND_SPLIT_AXIS_NONE) {
+             for (size_t j = 0; j < n_bufs; j++) {
+                 if ((a.ne[j] == 0) != (b.ne[j] == 0)) {
+                     return false;
+@@ -597,16 +622,27 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
          if (src_ss[2].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && (src_ss[0].axis == src_ss[1].axis ||
             (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && (src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL)))) {
              return src_ss[0]; // GGML_OP_ADD_ID
@@ -97,7 +97,7 @@ index 42f4e3752..60dc520ea 100644
          }
          if (src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED && src_ss[0].axis >= 0 && src_ss[0].axis < GGML_MAX_DIMS) {
              GGML_ASSERT(concat_axis != src_ss[0].axis);
-@@ -619,16 +655,25 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -633,16 +669,25 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
              return src_ss[1];
          }
          if (src_ss[0].axis == GGML_BACKEND_SPLIT_AXIS_0 && src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_0) {
@@ -123,7 +123,7 @@ index 42f4e3752..60dc520ea 100644
                  src_ss[1].axis == GGML_BACKEND_SPLIT_AXIS_MIRRORED) {
              return src_ss[0];
          }
-@@ -1017,17 +1062,19 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
+@@ -1103,17 +1148,19 @@ static struct ggml_backend_meta_split_state ggml_backend_meta_get_split_state(
                  split_state = handle_generic(src_ss, /*scalar_only =*/ true);
              } break;
              case GGML_OP_SET_ROWS: {
@@ -145,7 +145,7 @@ index 42f4e3752..60dc520ea 100644
              case GGML_OP_ROPE_BACK: {
                  split_state = handle_rope(src_ss);
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.h b/ggml/src/ggml-metal/ggml-metal-context.h
-index 94fe06212..bdc7fcb78 100644
+index 94fe06212e..bdc7fcb787 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.h
 +++ b/ggml/src/ggml-metal/ggml-metal-context.h
 @@ -21,18 +21,29 @@ const char * ggml_metal_get_name(ggml_metal_t ctx);
@@ -179,7 +179,7 @@ index 94fe06212..bdc7fcb78 100644
  ggml_metal_event_t ggml_metal_get_ev_cpy(ggml_metal_t ctx);
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index a5c7da0c7..91df39101 100644
+index 694523d583..d00142b16a 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -3,27 +3,29 @@
@@ -212,7 +212,7 @@ index a5c7da0c7..91df39101 100644
  // TOSH_CB_PROFILE=1: per-command-buffer GPU accounting, bucketed by graph size.
  // Off by default, and it attaches no completion handler when off.
  #define TOSH_CBP_MAX_BUCKETS 24
-@@ -301,35 +303,126 @@ struct ggml_metal {
+@@ -301,37 +303,128 @@ struct ggml_metal {
  
      // abort ggml_metal_graph_compute if callback returns true
      ggml_abort_callback abort_callback;
@@ -253,6 +253,8 @@ index a5c7da0c7..91df39101 100644
          const char * v = TOSH_ENV("TOSH_MGPU_TRACE");
      if (v < 0) { const char * s = TOSH_ENV("TOSH_MGPU_CTIME"); v = (s && s[0] == '1') ? 1 : 0; }
      if (v < 0) { const char * s = TOSH_ENV("TOSH_MGPU_CTIME_BARRIER"); v = (s && s[0] == '1') ? 1 : 0; }
+     if (@available(macOS 10.15, *)) {
+     if (@available(macOS 10.15, *)) {
          const char * s = TOSH_ENV("TOSH_MGPU_BP_SATISFIED");
          const char * s = TOSH_ENV("TOSH_MGPU_TP2_FUSED_BOUNDARY");
          const char * s = TOSH_ENV("TOSH_MGPU_WAIT_SATISFIED");
@@ -339,7 +341,7 @@ index a5c7da0c7..91df39101 100644
      GGML_LOG_INFO("%s: allocating\n", __func__);
  
      @autoreleasepool {
-@@ -449,16 +542,18 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev, bool prefetch) {
+@@ -451,16 +544,18 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev, bool prefetch) {
      }
  }
  
@@ -358,7 +360,7 @@ index a5c7da0c7..91df39101 100644
          [ctx->prefetch_stages[i] release];
      }
  
-@@ -529,16 +624,19 @@ void ggml_metal_free(ggml_metal_t ctx) {
+@@ -531,16 +626,19 @@ void ggml_metal_free(ggml_metal_t ctx) {
  
  const char * ggml_metal_get_name(ggml_metal_t ctx) {
      return ctx->name;
@@ -378,7 +380,7 @@ index a5c7da0c7..91df39101 100644
              ggml_metal_cmd_buf_submit(ctx, cmd_buf);
          }
      }
-@@ -637,24 +735,34 @@ static struct ggml_metal_buffer_id ggml_metal_get_buffer_id(const struct ggml_te
+@@ -639,24 +737,34 @@ static struct ggml_metal_buffer_id ggml_metal_get_buffer_id(const struct ggml_te
  }
  
  void ggml_metal_read_batch_begin(ggml_metal_t ctx) {
@@ -413,7 +415,7 @@ index a5c7da0c7..91df39101 100644
          id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
          id<MTLBuffer> buf_src = [device newBufferWithBytes:data
                                                      length:size
-@@ -876,16 +984,17 @@ void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * te
+@@ -878,16 +986,17 @@ void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * te
              GGML_LOG_ERROR("%s: failed to allocate staging buffer, size = %zu\n", __func__, size);
          }
          GGML_ASSERT(buf_stage);
@@ -431,7 +433,7 @@ index a5c7da0c7..91df39101 100644
                                 toBuffer:buf_stage
                        destinationOffset:0
                                     size:n];
-@@ -965,26 +1074,40 @@ static bool ggml_metal_xdev_link_reserve(ggml_metal_t ctx_src, ggml_metal_t ctx_
+@@ -967,26 +1076,40 @@ static bool ggml_metal_xdev_link_reserve(ggml_metal_t ctx_src, ggml_metal_t ctx_
              free(link->host);
              link->host = NULL;
              link->cap  = 0;
@@ -472,7 +474,7 @@ index a5c7da0c7..91df39101 100644
          }
          id<MTLBuffer> metal_src = (id<MTLBuffer>) bid_src.metal;
          id<MTLBuffer> metal_dst = (id<MTLBuffer>) bid_dst.metal;
-@@ -1003,54 +1126,64 @@ static bool ggml_metal_cpy_xdev_peer(ggml_metal_t ctx_src, ggml_metal_t ctx_dst,
+@@ -1005,54 +1128,64 @@ static bool ggml_metal_cpy_xdev_peer(ggml_metal_t ctx_src, ggml_metal_t ctx_dst,
              // Wait before replacing a remote view still used by the last blit.
              if (link->peer_view != nil && link->seq > 0 &&
                  ![link->ev_done waitUntilSignaledValue:link->seq timeoutMS:10000]) {
@@ -537,7 +539,7 @@ index a5c7da0c7..91df39101 100644
              }
  
              link->peer_logged = true;
-@@ -1073,16 +1206,24 @@ static _Atomic uint64_t g_xdev_ev = 0, g_xdev_peer = 0, g_xdev_gen = 0;
+@@ -1075,16 +1208,24 @@ static _Atomic uint64_t g_xdev_ev = 0, g_xdev_peer = 0, g_xdev_gen = 0;
  static void tosh_xdev_report(void) {
      fprintf(stderr, "TOSH_XDEV  events=%llu  peer=%llu  generic=%llu\n",
              (unsigned long long) atomic_load(&g_xdev_ev),
@@ -562,7 +564,7 @@ index a5c7da0c7..91df39101 100644
      }
      if (!ggml_metal_xdev_link_reserve(ctx_src, ctx_dst, link, size)) {
      const uint64_t seq = ++link->seq;
-@@ -1091,23 +1232,38 @@ static bool ggml_metal_cpy_xdev_events(ggml_metal_t ctx_src, ggml_metal_t ctx_ds
+@@ -1093,23 +1234,38 @@ static bool ggml_metal_cpy_xdev_events(ggml_metal_t ctx_src, ggml_metal_t ctx_ds
          // reuse the host block only after the destination consumed the last hand-off
          id<MTLCommandBuffer> cmd_src = ggml_metal_cmd_buf_continue(ctx_src);
          if (seq > 1) {
@@ -601,7 +603,7 @@ index a5c7da0c7..91df39101 100644
          }
  
          // both buffers must be private for the cross-device blits
-@@ -1132,21 +1288,29 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
+@@ -1134,21 +1290,29 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
              count = TOSH_ENV("TOSH_MGPU_XDEV_COUNT") != NULL;
              if (count) {
                  atexit(tosh_xdev_report);
@@ -631,7 +633,7 @@ index a5c7da0c7..91df39101 100644
  
          ggml_backend_buffer_t bsrc = src->view_src ? src->view_src->buffer : src->buffer;
          ggml_backend_buffer_t bdst = dst->view_src ? dst->view_src->buffer : dst->buffer;
-@@ -1185,16 +1349,17 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
+@@ -1187,16 +1351,17 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
  
          [sync_cmd_buf retain];
  
@@ -649,7 +651,7 @@ index a5c7da0c7..91df39101 100644
                         toBuffer:bid_dst.metal
                destinationOffset:bid_dst.offs
                             size:ggml_nbytes(src)];
-@@ -1216,24 +1381,263 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
+@@ -1218,24 +1383,263 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
          [cmd_buf retain];
  
          ggml_metal_event_wait(ctx_dst, ev_cpy);
@@ -913,7 +915,7 @@ index a5c7da0c7..91df39101 100644
      if (gf->n_nodes == 0) {
          return GGML_STATUS_SUCCESS;
      }
-@@ -1366,16 +1770,21 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -1413,16 +1817,21 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
              [cmd_buf enqueue];
  
              ctx->encode_async(n_cb);
@@ -935,7 +937,7 @@ index a5c7da0c7..91df39101 100644
              tosh_cbp_attach(cmd_buf, cbp);
              [cmd_buf retain];
  
-@@ -1541,16 +1950,20 @@ void ggml_metal_event_record(ggml_metal_t ctx, ggml_metal_event_t ev) {
+@@ -1588,16 +1997,20 @@ void ggml_metal_event_record(ggml_metal_t ctx, ggml_metal_event_t ev) {
          [ctx->cmd_bufs_ext addObject:cmd_buf];
          ctx->cmd_buf_last = cmd_buf;
  
@@ -957,10 +959,10 @@ index a5c7da0c7..91df39101 100644
          ggml_metal_event_encode_wait(ev, cmd_buf);
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index ae16bfdd2..3997cfa45 100644
+index 16f570138a..73ea557984 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -397,20 +397,25 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
+@@ -403,20 +403,25 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
  ggml_metal_buffer_t ggml_metal_buffer_map (ggml_metal_device_t dev, void * ptr, size_t size, size_t max_tensor_size);
  
  void   ggml_metal_buffer_free     (ggml_metal_buffer_t buf);
@@ -987,10 +989,10 @@ index ae16bfdd2..3997cfa45 100644
  void   ggml_metal_device_read_batch_begin(ggml_metal_device_t dev);
  void   ggml_metal_device_read_batch_end  (ggml_metal_device_t dev);
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 38c3abffc..1f764bdfa 100644
+index 21e67f24d5..fcc4da43a3 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -1108,16 +1108,18 @@ static const struct {
+@@ -1114,16 +1114,18 @@ static const struct {
      DEV("M5",       GGML_METAL_DEVICE_M5),
      DEV("M5 Pro",   GGML_METAL_DEVICE_M5_PRO),
      DEV("M5 Max",   GGML_METAL_DEVICE_M5_MAX),
@@ -1009,7 +1011,7 @@ index 38c3abffc..1f764bdfa 100644
          return def;
      }
      NSArray<id<MTLDevice>> * all = MTLCopyAllDevices();
-@@ -1135,17 +1137,28 @@ static id<MTLDevice> ggml_metal_device_default_discrete(void) {
+@@ -1141,17 +1143,28 @@ static id<MTLDevice> ggml_metal_device_default_discrete(void) {
          [def release];
          [all release];
          return best;
@@ -1038,7 +1040,7 @@ index 38c3abffc..1f764bdfa 100644
  
      static const char prefix[] = "Apple ";
      if (strncmp(name, prefix, sizeof(prefix) - 1) != 0) {
-@@ -1219,17 +1232,17 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1252,17 +1265,17 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                      dev->mtl_device = ggml_metal_device_default_discrete();
                  }
                  [all release];
@@ -1057,7 +1059,7 @@ index 38c3abffc..1f764bdfa 100644
                  dev->wrap_lock  = [[NSLock alloc] init];
                  dev->addr_virt = 0x000000400ULL;
  
-@@ -1359,21 +1372,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1396,21 +1409,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                      }
                      if (is_wave64 || monterey || force != NULL) {
                          fprintf(stderr, "ggml_metal: aligned mat-vec reads %s by %s "
@@ -1083,7 +1085,7 @@ index 38c3abffc..1f764bdfa 100644
                  dev->props.use_mm_manual =
                      !dev->props.has_simdgroup_mm &&
                      ![dev->mtl_device supportsFamily:MTLGPUFamilyApple1] &&
-@@ -1689,16 +1706,17 @@ void * ggml_metal_device_get_queue(ggml_metal_device_t dev) {
+@@ -1709,16 +1726,17 @@ void * ggml_metal_device_get_queue(ggml_metal_device_t dev) {
      return dev->mtl_queue;
  }
  
@@ -1101,7 +1103,7 @@ index 38c3abffc..1f764bdfa 100644
  
      *owned = true;
      return queue;
-@@ -3203,53 +3221,94 @@ bool ggml_metal_device_stage_set(ggml_metal_device_t dev, struct ggml_metal_buff
+@@ -3253,59 +3271,94 @@ bool ggml_metal_device_stage_set(ggml_metal_device_t dev, struct ggml_metal_buff
  
      if (t0) {
          tosh_prof_add(TOSH_PROF_H2D_STAGE, size, t0);
@@ -1168,12 +1170,12 @@ index 38c3abffc..1f764bdfa 100644
 +                               toBuffer:bid_dst.metal
 +                      destinationOffset:bid_dst.offs + (i + r)*stride_tensor
 +                                   size:size];
-+            }
-+
-+            [encoder endEncoding];
-+        }
-+
-+        [cmd_buf commit];
+             }
+ 
+             [encoder endEncoding];
+         }
+ 
+         [cmd_buf commit];
          dev->stage_set_cmds[slot] = [cmd_buf retain];
  
 +        i += k;
@@ -1196,7 +1198,7 @@ index 38c3abffc..1f764bdfa 100644
      [dev->stage_batch_enc endEncoding];
      [dev->stage_batch_cmd commit];
      [dev->stage_batch_cmd waitUntilCompleted];
-@@ -3351,16 +3410,39 @@ bool ggml_metal_device_stage_get(ggml_metal_device_t dev, struct ggml_metal_buff
+@@ -3407,16 +3460,39 @@ bool ggml_metal_device_stage_get(ggml_metal_device_t dev, struct ggml_metal_buff
  _Atomic uint64_t g_tosh_d2h_ns, g_tosh_d2h_bytes, g_tosh_d2h_n;
  _Atomic uint64_t g_tosh_h2d_ns, g_tosh_h2d_bytes, g_tosh_h2d_n;
  static _Atomic int g_tosh_xfer_state = 0;
@@ -1237,7 +1239,7 @@ index 38c3abffc..1f764bdfa 100644
          atomic_fetch_add_explicit(&g_tosh_h2d_bytes, size, memory_order_relaxed);
      }
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 2fe28cea4..7f3de97e4 100644
+index 379ef38a20..3ece6bc4c3 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -228,17 +228,47 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
@@ -1289,7 +1291,7 @@ index 2fe28cea4..7f3de97e4 100644
  
      if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index 120723c01..cc71370b4 100644
+index dc588899b9..1aa6c0cb30 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -172,16 +172,25 @@ static void ggml_backend_metal_buffer_private_set_tensor(ggml_backend_buffer_t b
@@ -1337,7 +1339,7 @@ index 120723c01..cc71370b4 100644
      /* .get_tensor_n  = */ ggml_backend_metal_buffer_private_get_tensor_n,
      /* .cpy_tensor_n  = */ ggml_backend_metal_buffer_private_cpy_tensor_n,
  };
-@@ -608,16 +617,17 @@ static bool ggml_backend_metal_cpy_tensor_async(ggml_backend_t backend_src, ggml
+@@ -612,16 +621,17 @@ static bool ggml_backend_metal_cpy_tensor_async(ggml_backend_t backend_src, ggml
  static void ggml_backend_metal_read_batch_begin(ggml_backend_t backend) {
      ggml_metal_read_batch_begin((ggml_metal_t) backend->context);
  }
@@ -1355,7 +1357,7 @@ index 120723c01..cc71370b4 100644
          return false;
      }
  
-@@ -625,17 +635,35 @@ static void ggml_backend_metal_read_batch_end(ggml_backend_t backend) {
+@@ -629,17 +639,35 @@ static void ggml_backend_metal_read_batch_end(ggml_backend_t backend) {
      ggml_metal_t ctx_dst = (ggml_metal_t)backend_dst->context;
  
      //ggml_backend_buffer_t buf_src = src->view_src ? src->view_src->buffer : src->buffer;
@@ -1392,7 +1394,7 @@ index 120723c01..cc71370b4 100644
      return ggml_metal_graph_compute(ctx, cgraph);
  }
  
-@@ -1031,17 +1059,198 @@ static void ggml_backend_metal_fusion_stats_reset(ggml_backend_fusion_t finfo) {
+@@ -1036,17 +1064,198 @@ static void ggml_backend_metal_fusion_stats_reset(ggml_backend_fusion_t finfo) {
  static int ggml_backend_metal_fusion_stats_get(ggml_backend_fusion_t finfo, const char ** labels, uint64_t * counts, int n) {
      return ggml_metal_fusion_info_stats_get((struct ggml_metal_fusion_info *) finfo, labels, counts, n);
  }
@@ -1592,10 +1594,10 @@ index 120723c01..cc71370b4 100644
      if (strcmp(name, "ggml_backend_metal_tuning_clear_fa_vec_override") == 0) {
          return (void *)ggml_backend_metal_tuning_clear_fa_vec_override;
 diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
-index 60aa3f08a..1be2ad8d7 100644
+index b32daf0782..2bae3a8a3a 100644
 --- a/ggml/src/ggml-metal/kernels/misc.metal
 +++ b/ggml/src/ggml-metal/kernels/misc.metal
-@@ -1124,16 +1124,26 @@ kernel void kernel_dsv4_hc_post_f32(
+@@ -1126,16 +1126,26 @@ kernel void kernel_dsv4_hc_post_f32(
          }
      }
  
@@ -1623,10 +1625,10 @@ index 60aa3f08a..1be2ad8d7 100644
  template [[host_name("kernel_fwht_f32_1024_w64")]] kernel kernel_fwht_f32_t kernel_fwht_tg<1024, GGML_METAL_FWHT_TG_NT, float, 64>;
  template [[host_name("kernel_fwht_f32_2048_w64")]] kernel kernel_fwht_f32_t kernel_fwht_tg<2048, GGML_METAL_FWHT_TG_NT, float, 64>;
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 9c613959d..e91c910dc 100644
+index 5b539183ab..ed717fa05f 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -579,19 +579,18 @@ llama_context::llama_context(
+@@ -568,19 +568,18 @@ llama_context::llama_context(
              cparams.offload_kqv &&
              !model.has_tensor_overrides() &&
              cparams.moe_cache_size == 0; // not supported by the MoE cache
@@ -1649,10 +1651,10 @@ index 9c613959d..e91c910dc 100644
                      // device does not support async compute or events
                      pipeline_parallel = false;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index f2e8a91bd..efc845ede 100644
+index 902977cbfc..492bb8ca65 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -963,17 +963,18 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
+@@ -1077,17 +1077,18 @@ struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const str
      tensor_config tc = get_tensor_config();
      split_state.axis = tc.axis;
      if (split_state.axis >= 0 && split_state.axis < GGML_MAX_DIMS) {
@@ -1672,7 +1674,7 @@ index f2e8a91bd..efc845ede 100644
          const std::vector<int64_t> granularity = get_split_granularity(blck_size, tc.il, segments);
          for (size_t is = 0; is < segments.size(); is++) {
              const int64_t  ne_s = segments[is].first;
-@@ -1757,17 +1758,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -1928,17 +1929,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              // have any to report. in this case, we will use the host memory as a fallback
              // fixes: https://github.com/ggml-org/llama.cpp/issues/18577
              if (free == 0 && total == 0) {
@@ -1698,10 +1700,10 @@ index f2e8a91bd..efc845ede 100644
          splits[i] = split_sum;
      }
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 88f9e6a02..4c46b23ff 100644
+index 5d8ef87a72..2f2ea7b082 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
-@@ -687,16 +687,19 @@ struct llama_layer {
+@@ -694,16 +694,19 @@ struct llama_layer {
  struct llama_device {
      bool is_meta;
  
@@ -1719,9 +1721,9 @@ index 88f9e6a02..4c46b23ff 100644
  struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const struct ggml_tensor * tensor, void * userdata);
  
  struct llama_prec_policy {
-     // the key is the weight tensor `res->src[0]`, stores the recommended accumulation type of the op (unused for now)
-     // TODO: migrate ad-hoc ggml_prec_set_acc() calls to this container + update apply() to use it
-@@ -947,16 +950,22 @@ struct llama_model {
+     // the key is the weight tensor `res->src[0]`, stores the recommended accumulation type of the op
+     std::unordered_map<const ggml_tensor *, ggml_prec> prec_acc;
+@@ -1009,16 +1012,22 @@ struct llama_model {
      std::unordered_set<llama_adapter_lora *> loras;
  
      // which tensors can be prefetched - driven by TENSOR_READ_LAZY
@@ -1745,7 +1747,7 @@ index 88f9e6a02..4c46b23ff 100644
      std::string arch_name() const;
      std::string type_name() const;
 diff --git a/src/llama.cpp b/src/llama.cpp
-index cee6a7dc4..c290199cc 100644
+index cee6a7dc44..c290199cc4 100644
 --- a/src/llama.cpp
 +++ b/src/llama.cpp
 @@ -149,16 +149,45 @@ void llama_numa_init(enum ggml_numa_strategy numa) {

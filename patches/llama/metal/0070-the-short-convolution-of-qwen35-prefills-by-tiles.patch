@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index a0aeb0d9a..b420093a7 100644
+index 4f1db47b8..9a4c9d8d9 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -2210,19 +2210,40 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
+@@ -2232,19 +2232,40 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
          /*.ne2  =*/ ne2,
          /*.nb0  =*/ nb0,
          /*.nb1  =*/ nb1,

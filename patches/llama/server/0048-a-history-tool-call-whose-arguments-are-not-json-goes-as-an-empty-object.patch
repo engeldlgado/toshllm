@@ -1,8 +1,8 @@
 diff --git a/common/chat.cpp b/common/chat.cpp
-index db3ec01be..746192de1 100644
+index 418115eca..fa4c82784 100644
 --- a/common/chat.cpp
 +++ b/common/chat.cpp
-@@ -1237,20 +1237,22 @@ static void requires_non_null_content(json & messages) {
+@@ -1403,20 +1403,22 @@ static void requires_non_null_content(json & messages) {
  static void func_args_not_string(json & messages) {
      GGML_ASSERT(messages.is_array());
      for (auto & message : messages) {

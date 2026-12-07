@@ -1,8 +1,8 @@
 diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
-index a94a28b76..e5d0a62d7 100644
+index 6bf121f15..39a1063a0 100644
 --- a/tools/server/server-common.cpp
 +++ b/tools/server/server-common.cpp
-@@ -164,16 +164,27 @@ json server_slot_stats::to_json() const {
+@@ -168,16 +168,27 @@ json server_slot_stats::to_json() const {
  
      return base;
  }
@@ -31,10 +31,10 @@ index a94a28b76..e5d0a62d7 100644
      std::string result(32, ' ');
  
 diff --git a/tools/server/server-common.h b/tools/server/server-common.h
-index 05622849a..0ca6dae5e 100644
+index f75796024..3649fa704 100644
 --- a/tools/server/server-common.h
 +++ b/tools/server/server-common.h
-@@ -99,16 +99,19 @@ json format_error_response(const std::string & message, const enum error_type ty
+@@ -100,16 +100,19 @@ json format_error_response(const std::string & message, const enum error_type ty
  // path of the running llama-server binary, used to spawn siblings. throws on failure
  std::filesystem::path get_server_exec_path();
  
@@ -49,16 +49,16 @@ index 05622849a..0ca6dae5e 100644
  std::string gen_chatcmplid();
  std::string gen_tool_call_id();
  
- // get a random marker; note: each time the server restarts, the marker will be different
- const char * get_media_marker();
+ // use_global = true: random marker shared by the whole process, it changes each time the server restarts
+ // use_global = false: new random marker on each call, use it when user text must not be able to fake the marker
+ std::string get_media_marker(bool use_global = true);
  
  //
- // audio utils
 diff --git a/tools/server/server-http.cpp b/tools/server/server-http.cpp
-index ed2681cf3..acc52a7c0 100644
+index 19ae8f047..f4be6949e 100644
 --- a/tools/server/server-http.cpp
 +++ b/tools/server/server-http.cpp
-@@ -364,17 +364,17 @@ bool server_http_context::init_listener(const common_params & params) {
+@@ -384,17 +384,17 @@ bool server_http_context::init_listener(const common_params & params) {
  
          // remove the "Bearer " prefix if needed
          static std::string prefix = "Bearer ";
@@ -78,10 +78,10 @@ index ed2681cf3..acc52a7c0 100644
              safe_json_to_str(json {
                  {"error", {
 diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
-index e48b9f7e0..3cdc0c3e0 100644
+index 91c0c3d65..2094a61d6 100644
 --- a/tools/server/server-tools.cpp
 +++ b/tools/server/server-tools.cpp
-@@ -2082,16 +2082,17 @@ void server_tools::setup(const std::vector<std::string> & enabled_tools,
+@@ -3097,16 +3097,17 @@ void server_tools::setup(const std::vector<std::string> & enabled_tools,
      auto hidden_from = [this](const server_http_req & req, const server_tool & tool) {
          if (tool.type() != "mcp" || agent_only.empty()) {
              return false;

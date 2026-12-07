@@ -1,8 +1,8 @@
 diff --git a/common/chat-auto-parser-generator.cpp b/common/chat-auto-parser-generator.cpp
-index 9b918b366..b8a8736f7 100644
+index d3e0a7f11..db1710442 100644
 --- a/common/chat-auto-parser-generator.cpp
 +++ b/common/chat-auto-parser-generator.cpp
-@@ -228,17 +228,19 @@ common_peg_parser analyze_tools::build_tool_parser_json_native(parser_build_cont
+@@ -242,17 +242,19 @@ common_peg_parser analyze_tools::build_tool_parser_json_native(parser_build_cont
  
      std::string tool_start = "{";
      if (!format.section_start.empty()) {
@@ -23,7 +23,7 @@ index 9b918b366..b8a8736f7 100644
                                                      std::optional<common_peg_parser> atomic_peek) const {
      auto              open           = p.tool_open(function.name_prefix + p.tool_name(p.literal(name)) + function.name_suffix);
      bool              matched_atomic = false;
-@@ -347,17 +349,19 @@ common_peg_parser analyze_tools::build_tool_parser_tag_json(parser_build_context
+@@ -361,17 +363,19 @@ common_peg_parser analyze_tools::build_tool_parser_tag_json(parser_build_context
      }
  
      if (!require_calls) {
@@ -42,9 +42,9 @@ index 9b918b366..b8a8736f7 100644
      auto &       p           = ctx.p;
      const auto & inputs      = ctx.inputs;
  
-     auto until_suffix = p.rule("until-suffix", p.until(arguments.value_suffix));
- 
-@@ -460,18 +464,25 @@ common_peg_parser analyze_tools::build_tool_parser_tag_tagged(parser_build_conte
+     // A raw string value needs a suffix to end on, without one it is parsed as JSON
+     bool raw_strings  = !arguments.value_suffix.empty();
+@@ -476,18 +480,25 @@ common_peg_parser analyze_tools::build_tool_parser_tag_tagged(parser_build_conte
                                                           p.zero_or_more(separator + tool_choice) + p.space() +
                                                           format.section_end);
          } else {
@@ -73,10 +73,10 @@ index 9b918b366..b8a8736f7 100644
  
  }  // namespace autoparser
 diff --git a/common/chat-peg-parser.cpp b/common/chat-peg-parser.cpp
-index 968cbfa98..296702cb7 100644
+index 51c64abec..8711d0f1b 100644
 --- a/common/chat-peg-parser.cpp
 +++ b/common/chat-peg-parser.cpp
-@@ -885,16 +885,82 @@ common_peg_parser common_chat_peg_builder::prefix(const std::string & s, const s
+@@ -889,16 +889,82 @@ common_peg_parser common_chat_peg_builder::prefix(const std::string & s, const s
          return eps();
      }
      if (delimiter.empty()) {
@@ -160,7 +160,7 @@ index 968cbfa98..296702cb7 100644
              end_of_prefix_space = i;
              break;
 diff --git a/common/chat-peg-parser.h b/common/chat-peg-parser.h
-index b827b60b0..1a84ee1fe 100644
+index 62ae5b8fe..dc9b8c064 100644
 --- a/common/chat-peg-parser.h
 +++ b/common/chat-peg-parser.h
 @@ -64,16 +64,18 @@ class common_chat_peg_minimax_m3_mapper : public common_chat_peg_mapper {
@@ -176,13 +176,13 @@ index b827b60b0..1a84ee1fe 100644
 +
  class common_chat_peg_builder : public common_peg_parser_builder {
    public:
+     common_chat_peg_builder() = default;
+     explicit common_chat_peg_builder(common_peg_tokens tokens) : common_peg_parser_builder(std::move(tokens)) {}
+ 
      // Tag constants (from former common_chat_peg_base_builder)
      static constexpr const char * REASONING_BLOCK = "reasoning-block";
      static constexpr const char * REASONING       = "reasoning";
-     static constexpr const char * CONTENT         = "content";
- 
-     // Tag constants
-@@ -123,16 +125,23 @@ class common_chat_peg_builder : public common_peg_parser_builder {
+@@ -126,16 +128,23 @@ class common_chat_peg_builder : public common_peg_parser_builder {
      common_peg_parser permute(const std::string & rule_prefix, const std::vector<common_peg_parser> & parsers);
  
      // Return a parser that parses the prefix of a string, up to a given delimiter.
@@ -207,10 +207,10 @@ index b827b60b0..1a84ee1fe 100644
      // function_is_key: if true, function name is the JSON key (e.g., {"func_name": {...}})
      // call_id_key: JSON key for string call ID (e.g., "id")
 diff --git a/common/chat.cpp b/common/chat.cpp
-index da29cd671..b2476cc0c 100644
+index a315a5260..4f7858c8d 100644
 --- a/common/chat.cpp
 +++ b/common/chat.cpp
-@@ -1206,16 +1206,30 @@ static void system_message_not_supported(json & messages) {
+@@ -1372,16 +1372,30 @@ static void system_message_not_supported(json & messages) {
              messages.erase(0);
          } else {
              LOG_WRN("Removing system prompt due to template not supporting system role\n");
@@ -241,7 +241,7 @@ index da29cd671..b2476cc0c 100644
          }
      }
  }
-@@ -1361,16 +1375,21 @@ static common_chat_params_init_fn common_chat_template_detect_params_init(const
+@@ -1540,16 +1554,21 @@ static common_chat_params_init_fn common_chat_template_detect_params_init(const
      // <|START_ACTION|> JSON tool calls. <|START_TEXT|> is unique to this template (the older
      // Command-R templates use <|START_RESPONSE|>).
      if (src.find("<|START_TEXT|>") != std::string::npos &&
@@ -261,9 +261,9 @@ index da29cd671..b2476cc0c 100644
      }
  
      // LFM2.5 format detection: template uses plain "List of tools: [...]" with no special tokens
-     if (src.find("List of tools: [") != std::string::npos &&
+     if (src.find("List of tools: ") != std::string::npos &&
          src.find("<|tool_list_start|>") == std::string::npos) {
-@@ -1537,16 +1556,20 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
+@@ -1724,16 +1743,20 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
          // map developer to system for all models except for GPT-OSS
          workaround::map_developer_role_to_system(params.messages);
      }
@@ -285,7 +285,7 @@ index da29cd671..b2476cc0c 100644
  
      if (tmpl.original_caps().supports_object_arguments) {
 diff --git a/common/jinja/caps.cpp b/common/jinja/caps.cpp
-index de7780bdf..88a5aaa02 100644
+index 1f967daf6..fef1ad8b0 100644
 --- a/common/jinja/caps.cpp
 +++ b/common/jinja/caps.cpp
 @@ -108,16 +108,17 @@ static void caps_print_stats(value & v, const std::string & path) {
@@ -350,7 +350,7 @@ index de7780bdf..88a5aaa02 100644
              // messages
              return json::array({
 diff --git a/common/jinja/caps.h b/common/jinja/caps.h
-index 108501e06..5764a41b4 100644
+index f231309e6..864662873 100644
 --- a/common/jinja/caps.h
 +++ b/common/jinja/caps.h
 @@ -7,16 +7,18 @@
@@ -443,14 +443,14 @@ index aa6905164..8d0e27bf5 100644
          data.grammar      = build_grammar([&](const common_grammar_builder & builder) {
              data.parser.build_grammar(builder, data.grammar_lazy);
 diff --git a/common/parsers/lfm2.cpp b/common/parsers/lfm2.cpp
-index 1bb1e6728..e846d50ae 100644
+index 3ecd9573d..ed91fc851 100644
 --- a/common/parsers/lfm2.cpp
 +++ b/common/parsers/lfm2.cpp
-@@ -83,17 +83,17 @@ common_chat_params common_chat_params_init_lfm2(const common_chat_template &
-         auto tool_calls = p.rule("tool-calls",
+@@ -84,17 +84,17 @@ common_chat_params common_chat_params_init_lfm2(const common_chat_template &
              p.trigger_rule("tool-call",
                  p.literal(TOOL_CALL_START) +
-                 p.python_style_tool_calls(inputs.tools, inputs.parallel_tool_calls, /* allow_json_literals = */ true) +
+                 p.python_style_tool_calls(inputs.tools, inputs.parallel_tool_calls, /* allow_json_literals = */ true,
+                                           /* allow_undeclared = */ true) +
                  p.literal(TOOL_CALL_END)
              )
          );
@@ -619,7 +619,7 @@ index 000000000..ba5dd900a
 +    return data;
 +}
 diff --git a/common/parsers/minicpm5.cpp b/common/parsers/minicpm5.cpp
-index 7609865e0..53c53f4d9 100644
+index ef0fed7fc..5827636c0 100644
 --- a/common/parsers/minicpm5.cpp
 +++ b/common/parsers/minicpm5.cpp
 @@ -100,17 +100,17 @@ common_chat_params common_chat_params_init_minicpm5(const common_chat_template &
@@ -642,7 +642,7 @@ index 7609865e0..53c53f4d9 100644
  
      if (include_grammar) {
 diff --git a/common/parsers/minimax-m3.cpp b/common/parsers/minimax-m3.cpp
-index 6080bfb00..4621f3077 100644
+index dba02b238..549e4f329 100644
 --- a/common/parsers/minimax-m3.cpp
 +++ b/common/parsers/minimax-m3.cpp
 @@ -205,16 +205,17 @@ common_chat_params common_chat_params_init_minimax_m3(const common_chat_template
@@ -664,7 +664,7 @@ index 6080bfb00..4621f3077 100644
              data.parser.build_grammar(builder, data.grammar_lazy);
          });
 diff --git a/common/parsers/ministral3.cpp b/common/parsers/ministral3.cpp
-index c865a3cae..e1ffbd45d 100644
+index 9a37d0299..32283a2d1 100644
 --- a/common/parsers/ministral3.cpp
 +++ b/common/parsers/ministral3.cpp
 @@ -95,17 +95,18 @@ common_chat_params common_chat_params_init_ministral_3(const common_chat_templat
@@ -688,7 +688,7 @@ index c865a3cae..e1ffbd45d 100644
  
      if (include_grammar) {
 diff --git a/common/parsers/parsers.h b/common/parsers/parsers.h
-index b1b6d166a..124d5de4d 100644
+index 4c620b418..235056f5f 100644
 --- a/common/parsers/parsers.h
 +++ b/common/parsers/parsers.h
 @@ -34,16 +34,17 @@ common_chat_prompt common_chat_template_direct_apply_impl(
@@ -703,13 +703,13 @@ index b1b6d166a..124d5de4d 100644
 +bool is_llama4_template(const std::string & src);
  bool is_lfm2_template(const std::string & src);
  
+ bool is_inkling_template(const std::string & src);
+ 
+ common_chat_params common_chat_params_init_apertus_1_5(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
+ 
  common_chat_params common_chat_params_init_cohere2moe(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
  
- common_chat_params common_chat_params_init_deepseek_v3_2(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
- 
- common_chat_params common_chat_params_init_functionary_v3_2(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
- 
-@@ -58,16 +59,18 @@ common_chat_params common_chat_params_init_harmony_xml(const common_chat_templat
+@@ -64,16 +65,18 @@ common_chat_params common_chat_params_init_inkling(const common_chat_template &
  common_chat_params common_chat_params_init_k2_horizon(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
  
  common_chat_params common_chat_params_init_kimi_k2(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
@@ -729,23 +729,22 @@ index b1b6d166a..124d5de4d 100644
  
  common_chat_params common_chat_params_init_minimax_m3(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
 diff --git a/common/parsers/qwen3-coder.cpp b/common/parsers/qwen3-coder.cpp
-index b8dc02267..ae9b2c945 100644
+index 500922f87..28f04b918 100644
 --- a/common/parsers/qwen3-coder.cpp
 +++ b/common/parsers/qwen3-coder.cpp
-@@ -177,18 +177,19 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
+@@ -188,17 +188,19 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
+             p.rule("tool-call", p.token("<tool_call>") + p.literal("\n") + tool_call_body);
+ 
+             tool_calls |= p.trigger_rule("tool-calls", p.token("<tool_call>"), p.literal("\n") + tool_call_body + more);
  
              // The templates separate content from the tool calls with one or two newlines,
              // stop the content before them
-             std::vector<std::string> content_ends;
-             for (const auto & start : tool_call_starts) {
-                 content_ends.insert(content_ends.end(), { "\n\n" + start, "\n" + start, start });
-             }
+             auto content_end = (p.literal("\n\n") + starts) | (p.literal("\n") + starts) | starts;
  
--            return generation_prompt +
--                   (reasoning << p.content(p.until_one_of(content_ends)) << tool_calls);
-+            auto content = p.required_preamble(p.content(p.until_one_of(content_ends)), "<tool_call>", inputs,
+-            return generation_prompt + (reasoning << p.content(p.until(content_end)) << p.repeat(tool_calls, min_calls, 1));
++            auto content = p.required_preamble(p.content(p.until(content_end)), "<tool_call>", inputs,
 +                                                supports_reasoning ? "<think>" : "", supports_reasoning ? "</think>" : "");
-+            return generation_prompt + (reasoning << content << tool_calls);
++            return generation_prompt + (reasoning << content << p.repeat(tool_calls, min_calls, 1));
          }
  
          // Content only parser
@@ -753,15 +752,15 @@ index b8dc02267..ae9b2c945 100644
      });
  
      if (include_grammar) {
-         data.grammar_lazy = !has_response_format && has_tools && inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_AUTO;
+         // The grammar scans for the triggers itself, so the sampler runs it from the first token
 diff --git a/common/parsers/sources.cmake b/common/parsers/sources.cmake
-index 2174f4519..c4b39c5e3 100644
+index 9a7b66eae..56fce6fab 100644
 --- a/common/parsers/sources.cmake
 +++ b/common/parsers/sources.cmake
-@@ -10,16 +10,17 @@ set(LLAMA_CHAT_PARSERS_SOURCES
-     ${CMAKE_CURRENT_LIST_DIR}/gigachat-v3.cpp
+@@ -12,16 +12,17 @@ set(LLAMA_CHAT_PARSERS_SOURCES
      ${CMAKE_CURRENT_LIST_DIR}/gpt-oss.cpp
      ${CMAKE_CURRENT_LIST_DIR}/harmony-xml.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/inkling.cpp
      ${CMAKE_CURRENT_LIST_DIR}/k2-horizon.cpp
      ${CMAKE_CURRENT_LIST_DIR}/kimi-k2.cpp
      ${CMAKE_CURRENT_LIST_DIR}/kimi-k3.cpp
@@ -774,8 +773,8 @@ index 2174f4519..c4b39c5e3 100644
      ${CMAKE_CURRENT_LIST_DIR}/ministral3.cpp
      ${CMAKE_CURRENT_LIST_DIR}/muse-glimmer.cpp
      ${CMAKE_CURRENT_LIST_DIR}/muse-spark.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/olala.cpp
      ${CMAKE_CURRENT_LIST_DIR}/qwen3-coder.cpp
-     ${CMAKE_CURRENT_LIST_DIR}/translate-gemma.cpp
 diff --git a/models/templates/unsloth-Llama-4-Scout-17B-16E-Instruct.jinja b/models/templates/unsloth-Llama-4-Scout-17B-16E-Instruct.jinja
 new file mode 100644
 index 000000000..c1510ac1d
@@ -895,10 +894,10 @@ index 000000000..c1510ac1d
 +{%- endif %}
 \ No newline at end of file
 diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
-index 7752015c8..f229ed729 100644
+index ced03a00b..d3b9459e6 100644
 --- a/tests/test-chat.cpp
 +++ b/tests/test-chat.cpp
-@@ -1916,16 +1916,74 @@ static void test_convert_responses_to_chatcmpl() {
+@@ -2035,16 +2035,74 @@ static void test_convert_responses_to_chatcmpl() {
          assert_equals(std::string("text"), msg2.at("content")[0].at("type").get<std::string>());
          assert_equals(std::string("hi"), msg2.at("content")[0].at("text").get<std::string>());
  
@@ -973,13 +972,13 @@ index 7752015c8..f229ed729 100644
          })");
  
          json result = server_chat_convert_responses_to_chatcmpl(input);
-@@ -2211,16 +2269,49 @@ static void test_lfm2_parser(const std::string & template_path, bool detailed_de
-     // Tool call with empty arguments
-     tst.test("<|tool_call_start|>[empty_args()]<|tool_call_end|>")
-         .tools({ empty_args_tool })
-         .expect(simple_assist_msg("", "", "empty_args", "{}"))
+@@ -2418,16 +2476,49 @@ static void test_lfm2_parser(const std::string & template_path, bool detailed_de
          .run();
  
+     tst.test("<|tool_call_start|>[special_function(arg1=1)]<|tool_call_end|>")
+         .tools({ special_function_tool })
+         .expect(message_assist_call)
+         .run();
  }
  
 +// tool_choice "required" must end in a call: a short preamble is fine, a whole answer is not.
@@ -1023,7 +1022,7 @@ index 7752015c8..f229ed729 100644
          "type": "object",
          "properties": {
              "amount": {"type": "number"},
-@@ -7572,16 +7663,109 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
+@@ -8521,16 +8612,109 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
              .messages({ message_user, message_assist_prefill_reasoning })
              .add_generation_prompt(false)
              .continue_final_message(COMMON_CHAT_CONTINUATION_REASONING)
@@ -1133,11 +1132,11 @@ index 7752015c8..f229ed729 100644
              .tools({ special_function_tool })
              .expect(message_assist_call)
              .expect_reconstruction()
-@@ -8714,12 +8898,13 @@ int main(int argc, char ** argv) {
-         test_template_generation_prompt();
+@@ -10162,12 +10346,13 @@ int main(int argc, char ** argv) {
          test_reasoning_effort_caps();
          test_prompt_parts();
          test_chat_session();
+         test_qwen4_chat_session();
          test_chat_json_depth();
          test_reasoning_budget_tokens_per_request();
          test_reasoning_budget_message_per_request();
@@ -1148,7 +1147,7 @@ index 7752015c8..f229ed729 100644
      return 0;
  }
 diff --git a/tools/server/server-chat.cpp b/tools/server/server-chat.cpp
-index 7b080d17a..8def404d1 100644
+index e258cffa7..d54a9dd4c 100644
 --- a/tools/server/server-chat.cpp
 +++ b/tools/server/server-chat.cpp
 @@ -128,18 +128,20 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
@@ -1175,38 +1174,40 @@ index 7b080d17a..8def404d1 100644
                      // String content - convert to text content part
                      chatcmpl_content.push_back({
 diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
-index 0013c09cd..a94a28b76 100644
+index f033ce8d6..6bf121f15 100644
 --- a/tools/server/server-common.cpp
 +++ b/tools/server/server-common.cpp
-@@ -1561,16 +1561,23 @@ json oaicompat_chat_params_parse(
-         inputs.enable_thinking = false;
+@@ -1733,16 +1733,25 @@ json oaicompat_chat_params_parse(
      } else if (!enable_thinking_kwarg.empty() && enable_thinking_kwarg[0] == '"') {
          throw std::invalid_argument("invalid type for \"enable_thinking\" (expected boolean, got string)");
      }
  
-     // Parse the OAI "reasoning_effort" field; "none" disables reasoning.
+     // Parse the OAI "reasoning_effort" field; "none" (or "off") disables reasoning.
      if (body.contains("reasoning_effort")) {
          auto reasoning_effort = json_value(body, "reasoning_effort", std::string(""));
-+        // clients spell the levels many ways, and a template that does not know one raises on it
+         const auto levels = caps.at("reasoning_effort_levels").get<std::vector<std::string>>();
++        // clients spell the levels many ways: one the template does not know goes to the usual name
 +        std::transform(reasoning_effort.begin(), reasoning_effort.end(), reasoning_effort.begin(), ::tolower);
-+        if (reasoning_effort == "off" || reasoning_effort == "minimal" || reasoning_effort == "disabled" || reasoning_effort == "false") {
-+            reasoning_effort = "none";
-+        } else if (reasoning_effort == "max" || reasoning_effort == "maximum") {
-+            reasoning_effort = "high";
++        if (std::find(levels.begin(), levels.end(), reasoning_effort) == levels.end()) {
++            if (reasoning_effort == "off" || reasoning_effort == "minimal" || reasoning_effort == "disabled" || reasoning_effort == "false") {
++                reasoning_effort = "none";
++            } else if (reasoning_effort == "max" || reasoning_effort == "maximum") {
++                reasoning_effort = "high";
++            }
 +        }
-         if (reasoning_effort == "none") {
+         if (reasoning_effort == "none" || reasoning_effort == "off") {
              inputs.enable_thinking = false;
-             inputs.chat_template_kwargs.erase("reasoning_effort");
-         } else if (!reasoning_effort.empty()) {
-             inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
-         }
-     }
- 
+             // Some models use reasoning_effort = none and some throw an exception, so check the model's list of effort levels first
+             if (std::find(levels.begin(), levels.end(), reasoning_effort) != levels.end()) {
+                 inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
+             } else {
+                 inputs.chat_template_kwargs.erase("reasoning_effort");
+             }
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 482495440..911fac055 100644
+index 717b6db71..e4e9ca4f3 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -5469,36 +5469,52 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+@@ -5432,36 +5432,52 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                  // multi-results, non-OAI compat
                  res->ok(arr);
              }
@@ -1264,3 +1265,25 @@ index 482495440..911fac055 100644
          } else {
              res->data = format_oai_sse(first_result_json);
          }
+@@ -5548,17 +5564,20 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+                     SRV_DBG("%s", "error received during streaming, terminating stream\n");
+                     return false; // terminate on error
+                 } else {
+                     GGML_ASSERT(
+                         dynamic_cast<server_task_result_cmpl_partial*>(result.get()) != nullptr
+                         || dynamic_cast<server_task_result_cmpl_final*>(result.get()) != nullptr
+                     );
+                     json res_json = result->to_json();
+-                    if (res_type == TASK_RESPONSE_TYPE_ANTHROPIC) {
++                    if (res_json.is_null()) {
++                        // the headers-only result, when the stream already opened with a ping
++                        output.clear();
++                    } else if (res_type == TASK_RESPONSE_TYPE_ANTHROPIC) {
+                         output = format_anthropic_sse(res_json);
+                     } else if (res_type == TASK_RESPONSE_TYPE_OAI_RESP) {
+                         output = format_oai_resp_sse(res_json);
+                     } else {
+                         output = format_oai_sse(res_json);
+                     }
+                 }
+ 

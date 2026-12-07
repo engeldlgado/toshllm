@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 050c6f1..cbb70e9 100644
+index 0fc3cb82d..7812357e2 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -997,16 +997,30 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_turbo_wht(ggml_m
+@@ -1015,16 +1015,18 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_turbo_wht(ggml_m
      }
  
      res.nsg = 1;
@@ -13,31 +13,19 @@ index 050c6f1..cbb70e9 100644
  
 +ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_turbo_wht_w64(ggml_metal_library_t lib) {
 +    const char * name = "kernel_turbo_wht_coop_w64";
-+
-+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
-+    if (!res.pipeline) {
-+        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
-+    }
-+
-+    res.nsg = 1;
-+    res.smem = 0;
-+
-+    return res;
-+}
-+
- ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_solve_tri(ggml_metal_library_t lib, const ggml_tensor * op) {
-     char base[256];
-     char name[256];
  
-     // 256 threads per threadgroup regardless of the simd width (wave64: 4 groups of 64)
-     const int nw  = ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->simd_width;
-     const int nsg = 256/nw;
-     const int n   = op->src[1]->ne[1];
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+         res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+     }
+ 
+     res.nsg = 1;
+     res.smem = 0;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index b58e7a2..4e1cbe1 100644
+index a66efbf41..ea15eeed8 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -156,16 +156,17 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_dsv4_hc
+@@ -157,16 +157,17 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_dsv4_hc
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv          (ggml_metal_library_t lib, const struct ggml_tensor * op, int32_t nc, bool use_silu);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_batched  (ggml_metal_library_t lib, const struct ggml_tensor * op, int ssm_conv_bs, int32_t nc, bool use_silu);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_decode   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool silu);
@@ -56,20 +44,13 @@ index b58e7a2..4e1cbe1 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index a20490b..bf133d3 100644
+index 1942edf33..d8fef7e88 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -2915,23 +2915,37 @@ int ggml_metal_op_turbo_wht(ggml_metal_op_t ctx, int idx) {
-     ggml_metal_encoder_t enc = ctx->enc;
- 
-     int direction;
-     memcpy(&direction, op->op_params, sizeof(int));
- 
+@@ -2963,16 +2963,37 @@ int ggml_metal_op_turbo_wht(ggml_metal_op_t ctx, int idx) {
      const int64_t n_elements = ggml_nelements(op->src[0]);
      const int64_t n_groups = n_elements / 128;
  
--    auto pipeline = ggml_metal_library_get_pipeline_turbo_wht(lib);
--
      ggml_metal_kargs_turbo_wht args = {
          /*.n_elements =*/ n_elements,
          /*.direction  =*/ direction,
@@ -91,19 +72,24 @@ index a20490b..bf133d3 100644
 +
 +    auto pipeline = ggml_metal_library_get_pipeline_turbo_wht(lib);
 +
-     ggml_metal_encoder_set_pipeline(enc, pipeline);
-     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
-     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
-     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         2);
- 
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         2);
++
      const int threads_per_tg = 256;
      const int n_threadgroups = (n_groups + threads_per_tg - 1) / threads_per_tg;
      ggml_metal_encoder_dispatch_threadgroups(enc, n_threadgroups, 1, 1, threads_per_tg, 1, 1);
+ 
+     return 1;
+ }
+ 
+ int ggml_metal_op_solve_tri(ggml_metal_op_t ctx, int idx) {
 diff --git a/ggml/src/ggml-metal/kernels/turbo.metal b/ggml/src/ggml-metal/kernels/turbo.metal
-index 7e8aab7..1381b04 100644
+index 029f4b791..1381b0415 100644
 --- a/ggml/src/ggml-metal/kernels/turbo.metal
 +++ b/ggml/src/ggml-metal/kernels/turbo.metal
-@@ -60,16 +60,49 @@ kernel void kernel_turbo_wht(
+@@ -60,27 +60,49 @@ kernel void kernel_turbo_wht(
      const half4 inv_sqrt = half4(0.08838834764831845h);
      for (int i = 0; i < 32; i++) {
          half4 s = slast[i];
@@ -116,15 +102,15 @@ index 7e8aab7..1381b04 100644
 +[[max_total_threads_per_threadgroup(64)]]
 +kernel void kernel_turbo_wht_coop_w64(
 +        constant ggml_metal_kargs_turbo_wht & args [[buffer(0)]],
-+        device const float * src [[buffer(1)]],
-+        device       float * dst [[buffer(2)]],
-+        uint tgpig [[threadgroup_position_in_grid]],
+         device const float * src [[buffer(1)]],
+         device       float * dst [[buffer(2)]],
+         uint tgpig [[threadgroup_position_in_grid]],
 +        ushort tiisg [[thread_index_in_simdgroup]]) {
 +    const int64_t group_idx = tgpig;
-+    const int64_t n_groups = args.n_elements / 128;
-+    if (group_idx >= n_groups) return;
-+
-+    const bool is_inverse = (args.direction == 1);
+     const int64_t n_groups = args.n_elements / 128;
+     if (group_idx >= n_groups) return;
+ 
+     const bool is_inverse = (args.direction == 1);
 +    constant float * sfirst = is_inverse ? turbo_wht_signs2 : turbo_wht_signs1;
 +    constant float * slast  = is_inverse ? turbo_wht_signs1 : turbo_wht_signs2;
 +
@@ -136,10 +122,10 @@ index 7e8aab7..1381b04 100644
 +    v *= float2(sfirst[2*l], sfirst[2*l + 1]);
 +    v = float2(v.x + v.y, v.x - v.y);
 +    #pragma unroll
-+    for (uint d = 1; d <= 32; d <<= 1) {
-+        const float2 p = simd_shuffle_xor(v, d);
-+        v = (l & d) == 0 ? v + p : p - v;
-+    }
+     for (uint d = 1; d <= 32; d <<= 1) {
+         const float2 p = simd_shuffle_xor(v, d);
+         v = (l & d) == 0 ? v + p : p - v;
+     }
 +    constexpr float inv_sqrt128 = 0.08838834764831845f;
 +    v *= float2(slast[2*l] * inv_sqrt128, slast[2*l + 1] * inv_sqrt128);
 +    out2[l] = v;
@@ -154,10 +140,10 @@ index 7e8aab7..1381b04 100644
          uint3   tgpig[[threadgroup_position_in_grid]],
          ushort3 tpitg[[thread_position_in_threadgroup]],
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index 8703972..861db35 100644
+index dba59918c..5caa3bf76 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -9781,16 +9781,49 @@ struct test_diag : public test_case {
+@@ -11533,16 +11533,49 @@ struct test_diag : public test_case {
  
          ggml_tensor * out = ggml_diag(ctx, a);
          ggml_set_name(out, "out");
@@ -207,7 +193,7 @@ index 8703972..861db35 100644
      const int64_t nb; // batch size
      const int64_t ns; // num streams
      const int64_t nm; // ne[3] of mask
-@@ -13670,16 +13703,26 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -16355,16 +16388,26 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
      }
  
      for (int kv : { 1, 7, 8, 63, 64, 65 }) {

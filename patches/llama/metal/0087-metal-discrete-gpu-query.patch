@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index b011baf..a8b3f6b 100644
+index 86d6d5709..5af2398ff 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
-@@ -804,16 +804,28 @@ void ggml_backend_metal_capture_next_compute(ggml_backend_t backend) {
+@@ -808,16 +808,28 @@ void ggml_backend_metal_capture_next_compute(ggml_backend_t backend) {
  
      ggml_metal_t ctx = (ggml_metal_t)backend->context;
  
@@ -31,7 +31,7 @@ index b011baf..a8b3f6b 100644
      return props_dev->name;
  }
  
-@@ -1665,16 +1677,19 @@ static bool ggml_backend_metal_comm_allreduce_tensor(void * comm_ctx_v, ggml_ten
+@@ -1670,16 +1682,19 @@ static bool ggml_backend_metal_comm_allreduce_tensor(void * comm_ctx_v, ggml_ten
              GGML_ABORT("%s: allreduce tail copy failed\n", __func__);
          }
      }

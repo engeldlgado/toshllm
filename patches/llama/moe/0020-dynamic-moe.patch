@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 30aed5c91..1183a3182 100644
+index c461e14230..e05cf8b7eb 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -124,16 +124,18 @@ option(LLAMA_FATAL_WARNINGS "llama: enable -Werror flag" OFF)
@@ -18,11 +18,11 @@ index 30aed5c91..1183a3182 100644
  option(LLAMA_BUILD_EXAMPLES  "llama: build examples"                                                             ${LLAMA_STANDALONE})
  option(LLAMA_BUILD_SERVER    "llama: build server example"                                                       ${LLAMA_STANDALONE})
  option(LLAMA_BUILD_APP       "llama: build the unified binary"                                                   ${LLAMA_STANDALONE})
- option(LLAMA_BUILD_UI        "llama: build the embedded Web UI for server"                                       OFF)
+ option(LLAMA_BUILD_UI        "llama: build Llama Chat, the embedded chat app, for server"                         OFF)
  option(LLAMA_USE_PREBUILT_UI "llama: use prebuilt UI from HF Bucket when available" ON)
  option(LLAMA_CONNECT         "llama: include the llama-connect tool (downloads a prebuilt binary)"               OFF)
 diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
-index e38485ca0..161698ba8 100644
+index c454f6bb3c..2b523047bc 100644
 --- a/common/CMakeLists.txt
 +++ b/common/CMakeLists.txt
 @@ -75,16 +75,18 @@ add_library(${TARGET}
@@ -45,7 +45,7 @@ index e38485ca0..161698ba8 100644
      imatrix-loader.h
      json-schema-to-grammar.cpp
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 668df2ef1..65a587771 100644
+index 3195d1264e..6ad51d7c9a 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
 @@ -233,16 +233,32 @@ static void parse_tensor_buffer_overrides(const std::string & value, std::vector
@@ -82,7 +82,7 @@ index 668df2ef1..65a587771 100644
          std::string tensor_name = override.substr(0, pos);
          std::string buffer_type = override.substr(pos + 1);
 diff --git a/common/common.cpp b/common/common.cpp
-index 657dcdbf5..bfad9c22d 100644
+index 89361c9f6b..9de2161724 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
 @@ -3,16 +3,17 @@
@@ -105,10 +105,10 @@ index 657dcdbf5..bfad9c22d 100644
  #include <cinttypes>
 diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
 new file mode 100644
-index 000000000..34c861418
+index 0000000000..bb56240924
 --- /dev/null
 +++ b/common/tosh-plan.cpp
-@@ -0,0 +1,510 @@
+@@ -0,0 +1,502 @@
 +#include "tosh-plan.h"
 +
 +#include "common.h"
@@ -379,10 +379,11 @@ index 000000000..34c861418
 +    }
 +    std::string force = (strcmp(mode_env, "1") == 0 || strcmp(mode_env, "auto") == 0) ? "" : mode_env;
 +    // nodmoe: auto without mixed execution, the retry after the expert bank could not be locked
-+    const bool no_dmoe = force == "nodmoe";
 +    if (no_dmoe) force.clear();
 +
 +    tosh_plan p;
++    const auto & spec_types = params.speculative.types;
++    const bool mtp = std::find(spec_types.begin(), spec_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != spec_types.end();
 +        if (out) *out = p;
 +        return false;
 +    }
@@ -454,7 +455,6 @@ index 000000000..34c861418
 +
 +            // the weights kept in RAM and the staging are locked too
 +            bounded_warm = std::min({ mi.bank_mib, budget, p.lockable_mib - host_engine - staging_mib });
-+    const double slots    = 3.0*mi.max_tensor_mib;   // prefill uploads
 +    const double overhead = env_mib("TOSH_DMOE_OVERHEAD_MIB", 64);
 +    const double weights_full = full[0].second.ok ? full[0].second.model : mi.bank_mib;
 +    const bool weights_fit = weights_full + 512.0 <= p.vram_free_mib;
@@ -462,7 +462,6 @@ index 000000000..34c861418
 +    auto evaluate = [&](double R) {
 +        p.candidates.clear();
 +        p.reserve_mib = R;
-+        for (auto & [kv, pr] : full) {
 +            tosh_plan_candidate c;
 +            c.name = std::string("full_gpu+") + kv_name(kv); c.mode = "full_gpu"; c.kv = kv; c.ubatch = ub_full;
 +            c.private_mib = pr.model + pr.context + pr.compute;
@@ -486,18 +485,15 @@ index 000000000..34c861418
 +            }
 +        }
 +        // legacy: the fewest layers of experts on the host that leave the reserve
-+        for (auto & [kv, pr] : full) {
 +            tosh_plan_candidate c;
 +            c.name = std::string("legacy+") + kv_name(kv); c.mode = "legacy_offload"; c.kv = kv; c.ubatch = ub_full;
 +            const double per_layer = mi.bank_mib/std::max(1, mi.n_moe);
 +            const double full_priv = pr.model + pr.context + pr.compute;
-+            for (int n = 1; n <= mi.n_layer && pr.ok; ++n) {
-+                const double priv = full_priv - n*per_layer + slots;
-+                if (p.vram_free_mib - priv >= R) {
-+                    c.ncmoe = n; c.private_mib = priv; c.free_mib = p.vram_free_mib - priv; c.valid = true;
-+                    break;
++                    if (p.vram_free_mib - priv >= R) {
++                        c.ncmoe = n; c.private_mib = priv; c.free_mib = p.vram_free_mib - priv; c.valid = true;
++                        break;
++                    }
 +                }
-+            }
 +            c.kv_mib = pr.context; c.compute_mib = pr.compute;
 +                string_format("%d layers of experts on the host", c.ncmoe);
 +            c.valid = c.valid && host_ok;
@@ -527,8 +523,6 @@ index 000000000..34c861418
 +    // already counts weights, KV, compute, prefill slots and the driver margin
 +    // an MTP head adds its own context and buffers after the plan; past the reserve the driver pages
 +    // GPU memory into wired RAM, which slows every token and can use up the host
-+    const auto & spec_types = params.speculative.types;
-+    const bool mtp = std::find(spec_types.begin(), spec_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != spec_types.end();
 +        evaluate(R);
 +        if (force.empty() || force == "full") {
 +            if (f16 && f16->valid) { sel = f16; p.reason = "the model and the requested context fit with the reserve"; }
@@ -560,7 +554,6 @@ index 000000000..34c861418
 +            p.mlock = "not_required";
 +        } else if (sel->mode == "dmoe") {
 +            p.state = weights_fit ? TOSH_PLAN_DMOE_CONTEXT_OPTIMAL : TOSH_PLAN_DMOE_CAPACITY_REQUIRED;
-+            p.host_required_mib = host_dmoe;
 +        } else {
 +            p.state = TOSH_PLAN_LEGACY_OFFLOAD_BETTER;
 +            p.host_required_mib = mi.bank_mib*sel->ncmoe/std::max(1, mi.n_moe) + host_engine;
@@ -568,8 +561,9 @@ index 000000000..34c861418
 +            if (!dmoe_block.empty()) p.fallback = dmoe_block;
 +        }
 +    }
-+    }
 +    for (const auto & c : p.candidates) {
++    }
++        for (const auto & c : p.candidates) {
 +    if (out) *out = p;
 +        return false;
 +    }
@@ -609,8 +603,6 @@ index 000000000..34c861418
 +        tosh_dmoe_enable();
 +#endif
 +    } else if (p.mode == "legacy_offload") {
-+        for (int i = 0; i < p.ncmoe; ++i) {
-+            pattern_store().push_back(llm_ffn_block_regex(i, LLM_FFN_EXPS_REGEX));
 +            add_override(params, pattern_store().back().c_str());
 +        }
 +        setenv("GGML_SCHED_PREFETCH_EXPERTS", "1", 0);
@@ -621,7 +613,7 @@ index 000000000..34c861418
 +#ifdef TOSH_ENABLE_DYNAMIC_MOE
 diff --git a/common/tosh-plan.h b/common/tosh-plan.h
 new file mode 100644
-index 000000000..5b7c55fe7
+index 0000000000..5b7c55fe7f
 --- /dev/null
 +++ b/common/tosh-plan.h
 @@ -0,0 +1,67 @@
@@ -693,22 +685,23 @@ index 000000000..5b7c55fe7
 +
 +bool tosh_plan_apply(common_params & params, tosh_plan * out = nullptr);
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index f7ef3eaef..64f7a6d88 100644
+index e3978d3362..c22ee834e9 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -436,16 +436,20 @@ extern "C" {
- 
-         GGML_OP_CROSS_ENTROPY_LOSS,
-         GGML_OP_CROSS_ENTROPY_LOSS_BACK,
+@@ -441,16 +441,20 @@ extern "C" {
          GGML_OP_OPT_STEP_ADAMW,
          GGML_OP_OPT_STEP_SGD,
  
          GGML_OP_GLU,
  
+         GGML_OP_SLEEP,
+ 
+         GGML_OP_SIGMOID_BACK,
 +        GGML_OP_TOSH_DMOE_PUBLISH,
 +        GGML_OP_TOSH_DMOE_JOIN,
 +        GGML_OP_TOSH_DMOE_OBSERVE,
 +
+ 
          GGML_OP_COUNT,
      };
  
@@ -716,9 +709,8 @@ index f7ef3eaef..64f7a6d88 100644
          GGML_UNARY_OP_ABS,
          GGML_UNARY_OP_SGN,
          GGML_UNARY_OP_NEG,
-         GGML_UNARY_OP_STEP,
-@@ -1320,16 +1324,55 @@ extern "C" {
-             struct ggml_tensor  * b);
+@@ -1347,16 +1351,55 @@ extern "C" {
+             struct ggml_tensor  * scale_b);
  
      // change the hint of a matrix multiplication
      GGML_API void ggml_mul_mat_set_hint(
@@ -766,15 +758,15 @@ index f7ef3eaef..64f7a6d88 100644
 +            int                   il);
 +
      // an id of -1 skips the slot and zeroes the matching row of the result
-     //
-     // [TAG_MUL_MAT_ID_DUPLICATE_ID]
-     // note: this op has undefined behaviour if a given `a` is referenced more than once for a given `b`
-     //       (i.e. duplicate experts per token are not guaranteed to be supported in all backends)
-     // TODO: add backend support: https://github.com/ggml-org/llama.cpp/pull/29998#issuecomment-6153742533
-     // the CPU backend skips negative ids, their rows of the result are zero
      GGML_API struct ggml_tensor * ggml_mul_mat_id(
+             struct ggml_context * ctx,
+             struct ggml_tensor  * as,
+             struct ggml_tensor  * b,
+             struct ggml_tensor  * ids);
+ 
+     // indirect matrix multiplication with optional quantization scales
 diff --git a/ggml/src/CMakeLists.txt b/ggml/src/CMakeLists.txt
-index 88b97d5ab..a2457faee 100644
+index 8f0b24d94b..83822ccac3 100644
 --- a/ggml/src/CMakeLists.txt
 +++ b/ggml/src/CMakeLists.txt
 @@ -178,16 +178,20 @@ if (WIN32)
@@ -824,7 +816,7 @@ index 88b97d5ab..a2457faee 100644
  
  target_include_directories(ggml-base PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 536f61de0..4a9e3ecb5 100644
+index b02ea06f2c..8d1ff82efa 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -7,16 +7,26 @@
@@ -854,7 +846,7 @@ index 536f61de0..4a9e3ecb5 100644
  #include <stdlib.h>
  #include <string.h>
  #include <algorithm>
-@@ -1179,16 +1189,21 @@ static bool ggml_is_view_op(enum ggml_op op) {
+@@ -1190,16 +1200,21 @@ static bool ggml_is_view_op(enum ggml_op op) {
  // routing ids read for the expert copies of one graph compute
  struct ggml_backend_sched_expert_ids {
      const struct ggml_tensor * prev_ids_tensor = nullptr;
@@ -876,13 +868,16 @@ index 536f61de0..4a9e3ecb5 100644
      int n_inputs;
      int inputs_capacity;
      // graph view of this split
-@@ -2248,33 +2263,95 @@ static void ggml_backend_sched_prefetch_expert(ggml_backend_sched_t sched, struc
+@@ -2308,35 +2323,98 @@ static void ggml_backend_sched_prefetch_expert(ggml_backend_sched_t sched, struc
+     for (int i = 0; i < split->n_inputs; i++) {
+         if (input_cpy == tensor_copy(split->inputs[i], split->backend_id, sched->cur_copy)) {
              input = split->inputs[i];
              break;
          }
      }
      if (input == NULL || !ggml_backend_sched_is_host_weight(input) || !sched->hv_tensor_requires_copy[hash_id(input)]) {
          return;
++    ggml_backend_t split_backend = sched->backends[split->backend_id];
      const ggml_tensor * ids = node->src[2];
      const int64_t n_expert = input->ne[2];
 +    const bool compact = tosh_dmoe_compact();
@@ -972,7 +967,7 @@ index 536f61de0..4a9e3ecb5 100644
      if (ggml_nelements(node->src[2]) == 0) {
          return true;
      }
-@@ -2289,16 +2366,52 @@ static void ggml_backend_sched_prefetch_expert(ggml_backend_sched_t sched, struc
+@@ -2350,16 +2428,52 @@ static void ggml_backend_sched_prefetch_expert(ggml_backend_sched_t sched, struc
          ggml_backend_synchronize(ids_backend);
  
          // find the used experts
@@ -1017,15 +1012,15 @@ index 536f61de0..4a9e3ecb5 100644
 +    return true;
 +}
 +
- static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input) {
+ // returns true if the copy is reading asynchronously from host memory, to safely write to the memory a synchronization on the split backend is then needed
+ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input) {
      const int split_backend_id = split->backend_id;
      ggml_backend_t split_backend = sched->backends[split_backend_id];
      ggml_backend_t input_backend = ggml_backend_sched_get_tensor_backend(sched, input);
      struct ggml_tensor * input_cpy = tensor_copy(input, split_backend_id, sched->cur_copy);
  
      // read before the previous split, wait for the copy only
-     if (split == &sched->splits[sched->prefetch_split]) {
-@@ -2415,16 +2528,20 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+@@ -2487,16 +2601,20 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
          ggml_backend_event_record(sched->prefetch_events[backend_id], backend);
      }
  }
@@ -1047,18 +1042,18 @@ index 536f61de0..4a9e3ecb5 100644
  
          // TOSH_MOE_PROFILE: dump the first splits once, to map which ops run where
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
-index 512ab2907..0eaf57f81 100644
+index 7bc83eb318..74b15cec7d 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.cpp
 +++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
-@@ -437,16 +437,20 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
-         if (op->src[i] && op->src[i]->buffer &&
-             ggml_backend_cpu_is_extra_buffer_type(op->src[i]->buffer->buft)) {
-             auto * buf_extra = (ggml::cpu::extra_buffer_type *) op->src[i]->buffer->buft->context;
-             return buf_extra->supports_op(dev, op);
-         }
-     }
- 
+@@ -445,16 +445,20 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
      switch (op->op) {
+         case GGML_OP_FLASH_ATTN_EXT:
+             // Q is read as F32 (a BF16 Q is not supported yet)
+             return op->src[0]->type == GGML_TYPE_F32 && (!ggml_flash_attn_ext_has_bias(op) || ggml_flash_attn_ext_bias_is_indexed(op));
+         case GGML_OP_CUSTOM: {
+             const char * id = ggml_internal_op_id(op);
+             return id == NULL || ggml_cpu_internal_op_supported(id);
+         }
 +        case GGML_OP_TOSH_DMOE_PUBLISH:
 +        case GGML_OP_TOSH_DMOE_JOIN:
 +        case GGML_OP_TOSH_DMOE_OBSERVE:
@@ -1072,7 +1067,7 @@ index 512ab2907..0eaf57f81 100644
                  op->type != GGML_TYPE_IQ2_XS  &&
                  op->type != GGML_TYPE_IQ2_S   &&
 diff --git a/ggml/src/ggml-metal/CMakeLists.txt b/ggml/src/ggml-metal/CMakeLists.txt
-index f5c8a1a65..b6379faac 100644
+index e1be291bcb..64f71f77f5 100644
 --- a/ggml/src/ggml-metal/CMakeLists.txt
 +++ b/ggml/src/ggml-metal/CMakeLists.txt
 @@ -1,11 +1,12 @@
@@ -1117,14 +1112,14 @@ index f5c8a1a65..b6379faac 100644
  set(METALLIB_KERNEL_SOURCES
 +    kernels/fa.metal
      kernels/fa_aux.metal
+     kernels/fa_f8_e4m3.metal
      kernels/fa_f16.metal
      kernels/fa_f32.metal
      kernels/fa_q4_0.metal
      kernels/fa_q4_1.metal
      kernels/fa_q5_0.metal
      kernels/fa_q5_1.metal
-     kernels/fa_q8_0.metal
-@@ -281,8 +284,13 @@ if (NOT GGML_METAL_EMBED_LIBRARY)
+@@ -284,8 +287,13 @@ if (NOT GGML_METAL_EMBED_LIBRARY)
          FILES_MATCHING PATTERN "*.metal" PATTERN "*.h"
      )
  
@@ -1139,7 +1134,7 @@ index f5c8a1a65..b6379faac 100644
 +    target_compile_definitions(ggml-metal PRIVATE TOSH_ENABLE_DYNAMIC_MOE)
 +endif()
 diff --git a/ggml/src/ggml-metal/ggml-metal-common.cpp b/ggml/src/ggml-metal/ggml-metal-common.cpp
-index f36312254..0d9103c59 100644
+index 60a6f6dbb3..8eb3fbc8ab 100644
 --- a/ggml/src/ggml-metal/ggml-metal-common.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-common.cpp
 @@ -1,15 +1,16 @@
@@ -1194,7 +1189,7 @@ index f36312254..0d9103c59 100644
  // weights per K step of the q5_K and generic few-row MMA kernels
  static constexpr int64_t GGML_METAL_MMA_K_CHUNK = 64;
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index 15a137330..67c621567 100644
+index 5f128d8c68..19bc4d1404 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -4,16 +4,18 @@
@@ -1714,7 +1709,7 @@ index 15a137330..67c621567 100644
          return GGML_STATUS_SUCCESS;
      }
  
-@@ -3888,22 +4266,31 @@ static bool ggml_metal_graph_is_moe_decode(const struct ggml_cgraph * gf, int ma
+@@ -3933,22 +4311,31 @@ static bool ggml_metal_graph_is_moe_decode(const struct ggml_cgraph * gf, int ma
  
      return has_experts;
  }
@@ -1748,10 +1743,10 @@ index 15a137330..67c621567 100644
  
  void ggml_metal_event_record(ggml_metal_t ctx, ggml_metal_event_t ev) {
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 39cc4eba1..4eeff4147 100644
+index f056ba3f8d..33d12a21f7 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -2022,26 +2022,20 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(g
+@@ -2078,26 +2078,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0(g
      char base[256];
      char name[256];
  
@@ -1766,7 +1761,6 @@ index 39cc4eba1..4eeff4147 100644
 -        res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
 -
 -        ggml_metal_cv_free(cv);
-+        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
      }
  
 -    // per expert: entry count + base offset, followed by the staging of the ids of ntg tokens
@@ -1780,7 +1774,7 @@ index 39cc4eba1..4eeff4147 100644
  ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero(ggml_metal_library_t lib) {
      ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, "kernel_mul_mm_id_zero");
      if (!res.pipeline) {
-@@ -2396,30 +2390,34 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -2471,30 +2464,34 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
      // The expert kernels share the implementations of the dense path, so they can read the
      // quant arrays a word at a time under the same conditions.
      const bool row8 = row4 && (op->src[0]->nb[1] % 4 == 0) && (op->src[0]->nb[2] % 4 == 0) &&
@@ -1816,7 +1810,7 @@ index 39cc4eba1..4eeff4147 100644
      res.nr0  = nr0;
      res.nr1  = nr1;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 36ed27458..b8d7b6c59 100644
+index 8c978bd872..e392a2087f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
 @@ -92,16 +92,19 @@ bool ggml_metal_fb_residual_take(ggml_metal_device_t dev, const struct ggml_tens
@@ -1839,7 +1833,7 @@ index 36ed27458..b8d7b6c59 100644
  // MTLLibrary wrapper
  //
  
-@@ -386,16 +389,26 @@ ggml_metal_event_t ggml_metal_device_event_init(ggml_metal_device_t dev);
+@@ -392,16 +395,26 @@ ggml_metal_event_t ggml_metal_device_event_init(ggml_metal_device_t dev);
  void ggml_metal_device_event_free(ggml_metal_device_t dev, ggml_metal_event_t ev);
  void ggml_metal_device_event_synchronize(ggml_metal_device_t dev, ggml_metal_event_t ev);
  
@@ -1867,7 +1861,7 @@ index 36ed27458..b8d7b6c59 100644
  // device buffers
  //
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 0a9a025b9..9a6e7a415 100644
+index 6fbd43bf40..73294df823 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -3,25 +3,59 @@
@@ -1930,7 +1924,7 @@ index 0a9a025b9..9a6e7a415 100644
  // create residency sets only on macOS >= 15.0
  #if !TARGET_CPU_X86_64 && TARGET_OS_OSX && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000 || \
      TARGET_OS_IOS && __IPHONE_OS_VERSION_MAX_ALLOWED >= 180000 || \
-@@ -111,16 +145,17 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
+@@ -114,16 +148,17 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
  //
  
  // Single source of truth for the per-kind metal libraries. The order here
@@ -1941,14 +1935,14 @@ index 0a9a025b9..9a6e7a415 100644
  #define GGML_METAL_LIBS \
 +    X(FA,              fa)             \
      X(FA_AUX,          fa_aux)         \
+     X(FA_F8_E4M3,      fa_f8_e4m3)     \
      X(FA_F16,          fa_f16)         \
      X(FA_F32,          fa_f32)         \
      X(FA_Q4_0,         fa_q4_0)        \
      X(FA_Q4_1,         fa_q4_1)        \
      X(FA_Q5_0,         fa_q5_0)        \
      X(FA_Q5_1,         fa_q5_1)        \
-     X(FA_Q8_0,         fa_q8_0)        \
-@@ -315,16 +350,86 @@ static NSString * ggml_metal_library_flatten_source(NSString * path_source, NSEr
+@@ -321,16 +356,86 @@ static NSString * ggml_metal_library_flatten_source(NSString * path_source, NSEr
  
      if (!ggml_metal_library_flatten_file(src, path_source, search_paths, seen, error)) {
          [src release];
@@ -2035,7 +2029,7 @@ index 0a9a025b9..9a6e7a415 100644
  static bool ggml_metal_library_compile_all(
          ggml_metal_library_t res,
          id<MTLDevice> device,
-@@ -490,16 +595,38 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -496,16 +601,38 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
  #undef X
      };
      static const char * const lib_end[GGML_METAL_LIB_COUNT] = {
@@ -2074,7 +2068,7 @@ index 0a9a025b9..9a6e7a415 100644
                                            encoding:NSUTF8StringEncoding];
          }, "embedded data");
  
-@@ -839,16 +966,17 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_
+@@ -845,16 +972,17 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_
  }
  
  //
@@ -2092,7 +2086,7 @@ index 0a9a025b9..9a6e7a415 100644
      static dispatch_once_t         once[8];
  
      static os_unfair_lock          lock = OS_UNFAIR_LOCK_INIT;
-@@ -950,16 +1078,18 @@ struct ggml_metal_pipeline_with_params ggml_metal_device_pipeline_add3_rms_mul(g
+@@ -956,16 +1084,18 @@ struct ggml_metal_pipeline_with_params ggml_metal_device_pipeline_add3_rms_mul(g
      return res;
  }
  
@@ -2111,7 +2105,7 @@ index 0a9a025b9..9a6e7a415 100644
  
      [res->obj retain];
  
-@@ -1004,16 +1134,36 @@ void ggml_metal_encoder_dispatch_threadgroups(ggml_metal_encoder_t encoder, int
+@@ -1010,16 +1140,36 @@ void ggml_metal_encoder_dispatch_threadgroups(ggml_metal_encoder_t encoder, int
  void ggml_metal_encoder_memory_barrier(ggml_metal_encoder_t encoder) {
      [encoder->obj memoryBarrierWithScope:MTLBarrierScopeBuffers];
  }
@@ -2148,7 +2142,7 @@ index 0a9a025b9..9a6e7a415 100644
      // a single global queue shared by all Metal backends
      // technically not needed for devices with unified memory, but enables discrete GPUs support
      // ref: https://github.com/ggml-org/llama.cpp/pull/15906
-@@ -1051,18 +1201,275 @@ struct ggml_metal_device {
+@@ -1057,18 +1207,275 @@ struct ggml_metal_device {
      struct {
          const void *  base;
          size_t        size;
@@ -2424,7 +2418,7 @@ index 0a9a025b9..9a6e7a415 100644
      NSLock * lock;
  
      NSMutableArray * data;
-@@ -1344,16 +1751,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1377,16 +1784,25 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
              if (dev->mtl_device) {
                  dev->mtl_queue = ggml_metal_new_queue(dev->mtl_device);
                  if (dev->mtl_queue == nil) {
@@ -2450,7 +2444,7 @@ index 0a9a025b9..9a6e7a415 100644
                  // additional (virtual) devices are emulated on top of it via GGML_METAL_DEVICES
                  dev->props.device_phys = 0;
                  dev->props.device_virt = device;
-@@ -1660,22 +2076,40 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1680,22 +2096,40 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
                  // The 4 GiB failure that motivated this was reported by Slice on an RX 570:
                  // https://www.insanelymac.com/forum/profile/112217-slice/
                  if (TOSH_ENV("TOSH_METAL_MAX_BUFFER_MB")) {
@@ -2491,7 +2485,7 @@ index 0a9a025b9..9a6e7a415 100644
                              val ? atoi(val) : 0);
                  }
  
-@@ -1856,40 +2290,62 @@ void * ggml_metal_device_wrap_host(ggml_metal_device_t dev, const void * data, s
+@@ -1876,40 +2310,62 @@ void * ggml_metal_device_wrap_host(ggml_metal_device_t dev, const void * data, s
              id<MTLBuffer> buf = [[dev->host_wraps[i].buf retain] autorelease];
              [dev->wrap_lock unlock];
  
@@ -2554,7 +2548,7 @@ index 0a9a025b9..9a6e7a415 100644
          dev->n_host_wraps--;
      }
  
-@@ -2099,16 +2555,22 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+@@ -2209,16 +2665,22 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                             (op->src[0]->type == GGML_TYPE_BF16 && op->type == GGML_TYPE_F32);
                  default:
                      return false;
@@ -2577,7 +2571,7 @@ index 0a9a025b9..9a6e7a415 100644
          case GGML_OP_SQRT:
          case GGML_OP_SIN:
          case GGML_OP_COS:
-@@ -2870,25 +3332,37 @@ static void * ggml_metal_host_malloc(size_t n) {
+@@ -2920,25 +3382,37 @@ static void * ggml_metal_host_malloc(size_t n) {
          GGML_LOG_ERROR("%s: error: vm_allocate failed\n", __func__);
          return NULL;
      }
@@ -2615,7 +2609,7 @@ index 0a9a025b9..9a6e7a415 100644
      const size_t size_page = sysconf(_SC_PAGESIZE);
  
      size_t size_aligned = size;
-@@ -2915,23 +3389,29 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
+@@ -2965,23 +3439,29 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
  
      res->n_buffers = 1;
  
@@ -2646,7 +2640,7 @@ index 0a9a025b9..9a6e7a415 100644
  
      // the host allocation outlives res on these paths unless it is handed back
      if (size_aligned > 0 && (res->all_data == NULL || res->buffers[0].metal == nil)) {
-@@ -3055,16 +3535,19 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
+@@ -3105,16 +3585,19 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
      return res;
  }
  
@@ -2667,10 +2661,10 @@ index 0a9a025b9..9a6e7a415 100644
      if (buf->is_shared && buf->owned) {
          vm_deallocate((vm_map_t)mach_task_self(), (vm_address_t)buf->all_data, buf->all_size);
 diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
-index 9b58418e1..f1b2761fb 100644
+index aec82f06af..8f86888987 100644
 --- a/ggml/src/ggml-metal/ggml-metal-impl.h
 +++ b/ggml/src/ggml-metal/ggml-metal-impl.h
-@@ -643,16 +643,17 @@ typedef struct {
+@@ -666,16 +666,17 @@ typedef struct {
      uint64_t nb13;
      int32_t  ne0;
      int32_t  ne1;
@@ -2689,7 +2683,7 @@ index 9b58418e1..f1b2761fb 100644
      uint64_t nb21;
  } ggml_metal_kargs_mul_mm_id_map0;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 614d59589..0409baa9e 100644
+index edc9007c13..72e14621cc 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -1,24 +1,32 @@
@@ -2828,7 +2822,7 @@ index 614d59589..0409baa9e 100644
  
      bool use_concurrency;
      bool use_capture;
-@@ -464,16 +511,30 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+@@ -469,16 +516,30 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
          case GGML_OP_MUL_MAT:
              {
                  n_fuse = ggml_metal_op_mul_mat(ctx, idx);
@@ -2859,7 +2853,7 @@ index 614d59589..0409baa9e 100644
              {
                  n_fuse = ggml_metal_op_set_rows(ctx, idx);
              } break;
-@@ -3975,22 +4036,29 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+@@ -4088,22 +4149,29 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
  
      ggml_metal_buffer_id bid_src0 = ggml_metal_get_buffer_id(op->src[0]);
      ggml_metal_buffer_id bid_src1 = ggml_metal_get_buffer_id(op->src[1]);
@@ -2890,7 +2884,7 @@ index 614d59589..0409baa9e 100644
          //    case GGML_TYPE_BF16: GGML_ASSERT(nb01 % 8  == 0); break;
          //    default: break;
          //}
-@@ -4000,42 +4068,43 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+@@ -4113,42 +4181,43 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
          bid_tpe.offs += ggml_nbytes(op);
  
          ggml_metal_buffer_id bid_ids = bid_tpe;
@@ -2937,7 +2931,7 @@ index 614d59589..0409baa9e 100644
                  /*.ne0  =*/ ne0,
                  /*.nb1  =*/ nb1,
                  /*.nb2  =*/ nb2,
-@@ -4055,17 +4124,17 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+@@ -4168,17 +4237,17 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
          ggml_metal_op_concurrency_reset(ctx);
  
  
@@ -2956,7 +2950,7 @@ index 614d59589..0409baa9e 100644
                  /*.nb11  =*/ nb11,
                  /*.nb12  =*/ nb12,
                  /*.nb13  =*/ nb13,
-@@ -4126,17 +4195,17 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+@@ -4239,17 +4308,17 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
          const size_t smem = pipeline.smem;
  
          ggml_metal_kargs_mul_mv_id args = {
@@ -2975,15 +2969,15 @@ index 614d59589..0409baa9e 100644
              /*.ne12 =*/ ne12,
              /*.ne13 =*/ ne13,
              /*.nb10 =*/ nb10,
-@@ -4197,27 +4266,322 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
-              op->src[0]->type == GGML_TYPE_PTQ1_0)) {
+@@ -4311,27 +4380,321 @@ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
              id_nth = props_dev->simd_width;
          }
  
          if (op->src[0]->type == GGML_TYPE_F32 ||
              op->src[0]->type == GGML_TYPE_F16 ||
              op->src[0]->type == GGML_TYPE_BF16 ||
-             op->src[0]->type == GGML_TYPE_Q8_0) {
+             op->src[0]->type == GGML_TYPE_Q8_0 ||
+             op->src[0]->type == GGML_TYPE_F8_E4M3) {
 -            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nr0 - 1)/(nr0), (_ne1 + nr1 - 1)/nr1, ne123, 32, nsg, 1);
              ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nr0 - 1)/(nr0), (_ne1 + nr1 - 1)/nr1, ne123, id_nth, nsg, 1);
          } else {
@@ -3291,20 +3285,19 @@ index 614d59589..0409baa9e 100644
 +    return 1;
 +}
 +#endif
-+
- int ggml_metal_op_add_id(ggml_metal_op_t ctx, int idx) {
+ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
      ggml_tensor * op = ctx->node(idx);
  
-     ggml_metal_library_t lib = ctx->lib;
-     ggml_metal_encoder_t enc = ctx->enc;
+     const int n_fuse = ggml_metal_op_mul_mat_id_impl(ctx, idx);
  
-     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
-     GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
+     GGML_ASSERT(ggml_get_src_scale(op, 0) == nullptr || n_fuse == 1);
+ 
+     ggml_metal_op_mul_mat_scale(ctx, op);
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
-index f2619a53f..c663d180d 100644
+index 50af5a948d..462664f807 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.h
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.h
-@@ -73,16 +73,21 @@ int ggml_metal_op_solve_tri         (ggml_metal_op_t ctx, int idx);
+@@ -80,16 +80,21 @@ int ggml_metal_op_solve_tri         (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_set               (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_cpy               (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_pool_1d           (ggml_metal_op_t ctx, int idx);
@@ -3326,7 +3319,7 @@ index f2619a53f..c663d180d 100644
  int ggml_metal_op_group_norm        (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_norm              (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_rope              (ggml_metal_op_t ctx, int idx);
-@@ -96,16 +101,17 @@ int ggml_metal_op_col2im_1d         (ggml_metal_op_t ctx, int idx);
+@@ -103,16 +108,17 @@ int ggml_metal_op_col2im_1d         (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_snake_fused       (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_upscale           (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_pad               (ggml_metal_op_t ctx, int idx);
@@ -3345,7 +3338,7 @@ index f2619a53f..c663d180d 100644
  int ggml_metal_op_opt_step_sgd      (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_count_equal       (ggml_metal_op_t ctx, int idx);
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index 88bb15854..3e7d199fa 100644
+index f2bd0b4c31..02e8429291 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -1,15 +1,17 @@
@@ -3366,7 +3359,7 @@ index 88bb15854..3e7d199fa 100644
  #include <string>
  #ifdef __APPLE__
  #include <dispatch/dispatch.h>
-@@ -910,16 +912,21 @@ static int64_t get_op_batch_size(const ggml_tensor * op) {
+@@ -915,16 +917,21 @@ static int64_t get_op_batch_size(const ggml_tensor * op) {
          default:
              return ggml_nrows(op);
      }
@@ -3388,7 +3381,7 @@ index 88bb15854..3e7d199fa 100644
  static ggml_backend_event_t ggml_backend_metal_device_event_new(ggml_backend_dev_t dev) {
      ggml_metal_device_t ctx_dev = (ggml_metal_device_t)dev->context;
  
-@@ -1072,16 +1079,18 @@ static void ggml_backend_metal_fusion_stats_reset(ggml_backend_fusion_t finfo) {
+@@ -1077,16 +1084,18 @@ static void ggml_backend_metal_fusion_stats_reset(ggml_backend_fusion_t finfo) {
  static int ggml_backend_metal_fusion_stats_get(ggml_backend_fusion_t finfo, const char ** labels, uint64_t * counts, int n) {
      return ggml_metal_fusion_info_stats_get((struct ggml_metal_fusion_info *) finfo, labels, counts, n);
  }
@@ -3408,7 +3401,7 @@ index 88bb15854..3e7d199fa 100644
      // overwrite what the previous one is still reducing
      std::vector<ggml_backend_buffer_t>  tmp;
 diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
-index 024fede82..b116681f4 100644
+index c3c8fc80fa..6c466b664d 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mm.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
 @@ -663,22 +663,16 @@ kernel void kernel_mul_mm_id(
@@ -3435,7 +3428,7 @@ index 024fede82..b116681f4 100644
      const short lr1  = ((short)tiitg/NL1)      < nr1 ? ((short)tiitg/NL1)      : nr1 - 1;
      const short lr1b = ((short)tiitg/NL1 + 32) < nr1 ? ((short)tiitg/NL1 + 32) : nr1 - 1;
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index 525a84e37..68e765e67 100644
+index da7b916a45..cf7d5c3e1d 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
 @@ -1,12 +1,14 @@
@@ -3453,7 +3446,7 @@ index 525a84e37..68e765e67 100644
      if (FC_mul_mv_align) {
          device const ushort * s = (device const ushort *) p;
          return (uint) s[0] | ((uint) s[1] << 16);
-@@ -5321,16 +5323,20 @@ kernel void kernel_mul_mv_id(
+@@ -5553,16 +5555,20 @@ kernel void kernel_mul_mv_id(
          ushort3 ntg [[threads_per_threadgroup]]) {
      const int iid1 = tgpig.z/args.nei0;
      const int idx  = tgpig.z%args.nei0;
@@ -3475,7 +3468,7 @@ index 525a84e37..68e765e67 100644
      device char * dst_cur = dst + (i1*args.ne0 + i2*args.ne1*args.ne0)*sizeof(float);
  
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
-index c064940e0..074c514a0 100644
+index c064940e05..074c514a02 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
 @@ -2,16 +2,18 @@
@@ -3520,7 +3513,7 @@ index c064940e0..074c514a0 100644
      device const char * src1_cur = src1  + i11*args.nb11 + i12*args.nb12;
 diff --git a/ggml/src/ggml-metal/kernels/tosh_moe.metal b/ggml/src/ggml-metal/kernels/tosh_moe.metal
 new file mode 100644
-index 000000000..89467c892
+index 0000000000..89467c8925
 --- /dev/null
 +++ b/ggml/src/ggml-metal/kernels/tosh_moe.metal
 @@ -0,0 +1,185 @@
@@ -3710,52 +3703,58 @@ index 000000000..89467c892
 +    }
 +}
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 025dcbb85..0bde42853 100644
+index 7cbf592d72..3c83eeca4c 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -1164,16 +1164,20 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
-     "CUSTOM",
- 
-     "CROSS_ENTROPY_LOSS",
-     "CROSS_ENTROPY_LOSS_BACK",
+@@ -1170,19 +1170,23 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
      "OPT_STEP_ADAMW",
      "OPT_STEP_SGD",
  
      "GLU",
-+
+ 
+     "SLEEP",
+ 
+     "SIGMOID_BACK",
 +    "TOSH_DMOE_PUBLISH",
 +    "TOSH_DMOE_JOIN",
 +    "TOSH_DMOE_OBSERVE",
  };
  
- static_assert(GGML_OP_COUNT == 99, "GGML_OP_COUNT != 99");
+ static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 110, "GGML_OP_COUNT != 110");
  
  static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
      "none",
  
      "x",
-@@ -1278,16 +1282,20 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
-     "custom(x)",
- 
-     "cross_entropy_loss(x,y)",
-     "cross_entropy_loss_back(x,y)",
+     "x+y",
+     "x[i]+y",
+     "view(x,nb,offset)+=y->x",
+@@ -1288,19 +1292,23 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
      "adamw(x)",
      "sgd(x)",
  
      "glu(x)",
-+
+ 
+     "sleep(x)",
+ 
+     "sigmoid_back(x)",
 +    "dmoe_publish(x)",
 +    "dmoe_join(x)",
 +    "dmoe_observe(x)",
  };
  
- static_assert(GGML_OP_COUNT == 99, "GGML_OP_COUNT != 99");
+ static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
++static_assert(GGML_OP_COUNT == 110, "GGML_OP_COUNT != 110");
  
  static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
  
  static const char * GGML_UNARY_OP_NAME[GGML_UNARY_OP_COUNT] = {
      "ABS",
-@@ -3455,16 +3463,111 @@ void ggml_mul_mat_set_hint(
+     "SGN",
+     "NEG",
+     "STEP",
+@@ -3529,16 +3537,111 @@ void ggml_mul_mat_set_hint(
      c   -> [rows, n_expert_used, n_tokens]
  
      in b, n_expert_used can be broadcasted to match the n_expert_used of ids
@@ -3864,11 +3863,11 @@ index 025dcbb85..0bde42853 100644
          struct ggml_tensor  * as,
          struct ggml_tensor  * b,
          struct ggml_tensor  * ids) {
-     GGML_ASSERT(!ggml_is_transposed(as));
-     GGML_ASSERT(ids->type == GGML_TYPE_I32);
- 
+     if (ggml_needs_scale(as->type)) {
+         GGML_LOG_ERROR("%s: tensor type %s requires a scale for as; use ggml_mul_mat_id_ext instead\n",
+                 __func__, ggml_type_name(as->type));
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 426c48741..ab702d119 100644
+index 426c487411..ab702d119e 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -32,16 +32,17 @@ set(LLAMA_CORE_SOURCES
@@ -3890,7 +3889,7 @@ index 426c48741..ab702d119 100644
  
  add_library(llama
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 6040b2a3d..4a49f265c 100644
+index d204edb9bd..7ff426a087 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -1,9 +1,15 @@
@@ -3909,7 +3908,7 @@ index 6040b2a3d..4a49f265c 100644
  #include "llama-batch.h"
  #include "llama-io.h"
  #include "llama-memory.h"
-@@ -609,16 +615,34 @@ llama_context::llama_context(
+@@ -598,16 +604,34 @@ llama_context::llama_context(
          }
  
          if (cparams.moe_cache_size > 0) {
@@ -3944,7 +3943,7 @@ index 6040b2a3d..4a49f265c 100644
      }
  
      // Initialize the full vocabulary token ids for backend samplers.
-@@ -628,16 +652,17 @@ llama_context::llama_context(
+@@ -617,16 +641,17 @@ llama_context::llama_context(
          sampling.token_ids_full_vocab.resize(n_vocab);
          for (int i = 0; i < n_vocab; ++i) {
              sampling.token_ids_full_vocab[i] = i;
@@ -3963,7 +3962,7 @@ index 6040b2a3d..4a49f265c 100644
              ggml_backend_t             backend = backend_ptrs[i];
              ggml_backend_buffer_type_t buft    = backend_buft[i];
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 0e4a4ea12..b5fb9e17b 100644
+index 388a348c77..74f419ea2a 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -1,12 +1,16 @@
@@ -3983,19 +3982,50 @@ index 0e4a4ea12..b5fb9e17b 100644
  #include "llama-kv-cache.h"
  #include "llama-kv-cache-iswa.h"
  #include "llama-kv-cache-dsa.h"
-@@ -2407,16 +2411,73 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
-         probs = ggml_reshape_3d(ctx0, probs, 1, hparams.n_expert, n_tokens);
-     } else {
-         probs = ggml_reshape_3d(ctx0, probs, 1, n_expert, n_tokens);
-     }
+@@ -2002,19 +2006,24 @@ llm_graph_amax_src1 llm_graph_context::build_amax_src1_f16(
+     return result;
+ }
  
-     ggml_tensor * weights = ggml_get_rows(ctx0, probs, selected_experts); // [1, n_expert_used, n_tokens]
+ ggml_tensor * llm_graph_context::build_lora_mm_id(
+           ggml_tensor * w,   // ggml_tensor * as
+           ggml_tensor * cur, // ggml_tensor * b
+           ggml_tensor * ids,
+           ggml_tensor * slots,
+-                 bool   cached) const {
+-    ggml_tensor * w_s = get_weight_scale(w);
+-    ggml_tensor * x_s = get_input_scale(w);
++                 bool   cached,
++                 bool   scaled) const {
++    ggml_tensor * w_s = scaled ? get_weight_scale(w) : nullptr;
++    ggml_tensor * x_s = scaled ? get_input_scale(w)  : nullptr;
++    if (!scaled && ggml_needs_scale(w->type)) {
++        // a type that cannot go without a scale takes a unit one, the caller applies the real one
++        w_s = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, 1), 1.0f);
++    }
+     // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
+     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
+     // the experts in the MoE cache are selected by their slots
+     ggml_tensor * res = slots == nullptr ?
+         ggml_mul_mat_id_ext(ctx0, w, cur_mm, ids, w_s, x_s) :
+         ggml_mul_mat_id_ext(ctx0, cached ? moe_cache->get_experts(w) : w, cur_mm, slots,
+             w_s ? (cached ? moe_cache->get_scales(w, LLAMA_MOE_CACHE_SCALE_WEIGHT) : w_s) : nullptr,
+             x_s ? (cached ? moe_cache->get_scales(w, LLAMA_MOE_CACHE_SCALE_INPUT)  : x_s) : nullptr);
+@@ -2560,16 +2569,88 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      cb(weights, "ffn_moe_weights", il);
  
+     if (arch == LLM_ARCH_GROVEMOE && n_expert != hparams.n_expert) {
+         // the weights are indexed by the experts, the ids below select the adjugate experts
+         // TODO: Use scalar div instead when/if implemented
+         ggml_tensor * f_sel = ggml_cast(ctx0, selected_experts, GGML_TYPE_F32);
+         selected_experts = ggml_cast(ctx0, ggml_scale(ctx0, f_sel, 1.0f / float(hparams.n_group_experts)), GGML_TYPE_I32);
+     }
 +    ggml_tensor * expert_ids = selected_experts;
 +
++    // the bank scales, looked up before mixed execution swaps the banks for its arenas, which have none
++    ggml_tensor * gate_up_s = gate_up_exps ? get_weight_scale(gate_up_exps) : nullptr;
++    ggml_tensor * down_s    = down_exps    ? get_weight_scale(down_exps)    : nullptr;
++
 +    // mixed execution: resident experts run from the VRAM arena, the rest on the host
-+    const llama_tosh_dmoe_layer * dmoe = llama_tosh_dmoe_layer_of(gate_exps ? gate_exps : gate_up_exps);
 +#ifdef TOSH_ENABLE_DYNAMIC_MOE
 +    const llama_tosh_dmoe_layer * dmoe_bank = dmoe;
 +    bool dmoe_shape_ok = false;
@@ -4004,10 +4034,15 @@ index 0e4a4ea12..b5fb9e17b 100644
 +        const bool oai  = type_op == LLM_FFN_SWIGLU_OAI_MOE;
 +        const bool gelu = type_op == LLM_FFN_GELU && (gate_exps || gate_up_exps);
 +        const bool banks_ok = gate_up_exps ? (!up_exps && !gate_up_exps_b) : (up_exps && gate_exps);
-+        dmoe_shape_ok = banks_ok && down_exps && !up_exps_s && !gate_exps_s && !weight_before_ffn &&
-+            (plain_swiglu || oai || gelu) &&
-+            llama_tosh_dmoe_accept(dmoe, oai ? 1 : gelu ? 2 : 0, oai ? 1.702f : 0.0f, oai ? 7.0f : 0.0f,
-+                                   gate_exps_b != nullptr, up_exps_b != nullptr);
++        // the host applies a fused bank's per-expert gate/up scale, the GPU rows take it by expert id and the
++        // down scale follows the join; any other weight or input scale keeps the layer off mixed execution
++        bool scales_ok = (!gate_exps || !get_weight_scale(gate_exps)) && (!up_exps || !get_weight_scale(up_exps));
++        for (ggml_tensor * w : { up_exps, gate_exps, gate_up_exps, down_exps }) {
++            scales_ok = scales_ok && (w == nullptr || get_input_scale(w) == nullptr);
++        }
++        for (const auto & [w_s, w] : { std::make_pair(gate_up_s, gate_up_exps), std::make_pair(down_s, down_exps) }) {
++            scales_ok = scales_ok && (w_s == nullptr || (ggml_is_vector(w_s) && w_s->ne[0] == w->ne[2]));
++        }
 +        if (!dmoe_shape_ok || n_tokens > TOSH_DMOE_MAX_TOKENS) {
 +            dmoe = nullptr;
 +        }
@@ -4049,6 +4084,13 @@ index 0e4a4ea12..b5fb9e17b 100644
 +    const bool dmoe_mixed = false;
 +#endif
 +
++    // a per-expert scale [n_expert] picked by the routed ids: [1, n_expert_used, n_tokens]
++    const auto expert_scale = [&](ggml_tensor * w_s, ggml_tensor * ids) {
++        ggml_tensor * s = ggml_reshape_3d(ctx0, w_s, 1, w_s->ne[0], 1);
++        s = ggml_repeat_4d(ctx0, s, 1, w_s->ne[0], ids->ne[1], 1);
++        return ggml_get_rows(ctx0, s, ids);
++    };
++
  
      if (gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT) {
          weights = ggml_reshape_2d(ctx0, weights, n_expert_used, n_tokens);
@@ -4057,7 +4099,7 @@ index 0e4a4ea12..b5fb9e17b 100644
          cb(weights, "ffn_moe_weights_softmax", il);
      }
  
-@@ -2443,25 +2504,28 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2598,35 +2679,38 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      if (w_scale != 0.0f && w_scale != 1.0f) {
          weights = ggml_scale(ctx0, weights, w_scale);
          cb(weights, "ffn_moe_weights_scaled", il);
@@ -4067,18 +4109,30 @@ index 0e4a4ea12..b5fb9e17b 100644
      ggml_build_forward_expand(gf, weights);
  
 +#ifdef TOSH_ENABLE_DYNAMIC_MOE
+     // benchmark only: the expert GEMMs use random ids, the router above is not changed
+-    if (cparams.moe_random_routing && n_expert == hparams.n_expert && n_expert_used <= hparams.n_expert_used_max() && n_tokens <= ubatch.n_tokens) {
++    // (mixed execution has published the router ids already, so it keeps them)
++    if (cparams.moe_random_routing && !dmoe_mixed && n_expert == hparams.n_expert && n_expert_used <= hparams.n_expert_used_max() && n_tokens <= ubatch.n_tokens) {
+         // fused top-k kernels write the router ids together with the weights, so keep the ids alive until here
+         // the empty get_rows is skipped by the backends, it only adds this dependency
+         ggml_build_forward_expand(gf, ggml_get_rows(ctx0, weights, ggml_view_2d(ctx0, selected_experts, 0, n_tokens, selected_experts->nb[1], 0)));
+ 
+         selected_experts = build_inp_moe_ids(n_expert_used, n_tokens);
+ 
+         // host experts: compute the ids on the device, as the router ids are, because the MoE cache and the expert copy read them there
+         if (down_exps->buffer && ggml_backend_buffer_is_host(down_exps->buffer)) {
+             selected_experts = ggml_cont(ctx0, selected_experts);
+         }
+     }
+ 
      // compute the expert input before the slot lookup, so that the scheduler prefetches it for the CPU part (the router can read a different tensor)
      ggml_build_forward_expand(gf, cur);
  
-     // the experts of host-resident layers may be read from the MoE cache, and part of the misses computed from the host experts
-     // the CPU part does not support weights before the FFN, LoRAs or rotated experts
-     const std::array<ggml_tensor *, 4> exps = { up_exps, gate_exps, down_exps, gate_up_exps };
-     const bool can_cpu_share = !weight_before_ffn && loras->empty() &&
-         std::none_of(exps.begin(), exps.end(), [&](ggml_tensor * w) { return w != nullptr && hdmd != nullptr && hdmd->rot.count(w) > 0; });
--    const llm_graph_moe_cache_slots cache = build_moe_cache_slots(selected_experts, up_exps, gate_exps, down_exps, gate_up_exps, can_cpu_share, il);
+     // the experts of host-resident layers may be read from the MoE cache (see llama_moe_cache::build_lookup)
+-    const llama_moe_cache_lookup cache = moe_cache == nullptr ? llama_moe_cache_lookup{} :
 +    // mixed execution already places every expert, so the MoE cache stays out of it
-+    const llm_graph_moe_cache_slots cache = dmoe_mixed ? llm_graph_moe_cache_slots{ nullptr, nullptr } :
-+        build_moe_cache_slots(selected_experts, up_exps, gate_exps, down_exps, gate_up_exps, can_cpu_share, il);
++    const llama_moe_cache_lookup cache = moe_cache == nullptr || dmoe_mixed ? llama_moe_cache_lookup{} :
+         moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn }, selected_experts);
  
      cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
  
@@ -4086,8 +4140,68 @@ index 0e4a4ea12..b5fb9e17b 100644
          // repeat cur to [n_embd, n_expert_used, n_tokens]
          ggml_tensor * repeated = ggml_repeat_4d(ctx0, cur, n_embd, n_expert_used, n_tokens, 1);
          cur = ggml_mul(ctx0, repeated, weights);
-         cb(cur, "ffn_moe_weighted", il);
-@@ -2624,25 +2688,49 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2635,41 +2719,46 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+ 
+     // the experts selected by mm_ids, up to the down projection, from the MoE cache if cached
+     // ids are the selected experts, for the biases and scales
+     auto build_experts = [&](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached) {
+         ggml_tensor * up = nullptr;
+ 
+         if (gate_up_exps) {
+             // merged gate_up path: one mul_mat_id, then split into gate and up views
+-            ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, ids, mm_ids, cached); // [n_ff*2, n_expert_used, n_tokens]
++            ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, ids, mm_ids, cached, !dmoe_mixed); // [n_ff*2, n_expert_used, n_tokens]
+             cb(gate_up, "ffn_moe_gate_up", il);
+ 
++            if (dmoe_mixed && gate_up_s) {
++                gate_up = ggml_mul(ctx0, gate_up, expert_scale(gate_up_s, ids));
++                cb(gate_up, "ffn_moe_gate_up_scaled", il);
++            }
++
+             if (gate_up_exps_b) {
+                 gate_up = ggml_add_id(ctx0, gate_up, gate_up_exps_b, ids);
+                 cb(gate_up, "ffn_moe_gate_up_biased", il);
+             }
+ 
+             const int64_t n_ff = gate_up->ne[0] / 2;
+             cur = ggml_view_3d(ctx0, gate_up, n_ff, gate_up->ne[1], gate_up->ne[2], gate_up->nb[1], gate_up->nb[2], 0);
+             cb(cur, "ffn_moe_gate", il);
+             up  = ggml_view_3d(ctx0, gate_up, n_ff, gate_up->ne[1], gate_up->ne[2], gate_up->nb[1], gate_up->nb[2], n_ff * gate_up->nb[0]);
+             cb(up, "ffn_moe_up", il);
+         } else {
+             // separate gate and up path
+-            up = build_lora_mm_id(up_exps, cur, ids, mm_ids, cached); // [n_ff, n_expert_used, n_tokens]
++            up = build_lora_mm_id(up_exps, cur, ids, mm_ids, cached, !dmoe_mixed); // [n_ff, n_expert_used, n_tokens]
+             cb(up, "ffn_moe_up", il);
+ 
+             if (up_exps_b) {
+                 up = ggml_add_id(ctx0, up, up_exps_b, ids);
+                 cb(up, "ffn_moe_up_biased", il);
+             }
+ 
+             if (gate_exps) {
+-                cur = build_lora_mm_id(gate_exps, cur, ids, mm_ids, cached); // [n_ff, n_expert_used, n_tokens]
++                cur = build_lora_mm_id(gate_exps, cur, ids, mm_ids, cached, !dmoe_mixed); // [n_ff, n_expert_used, n_tokens]
+                 cb(cur, "ffn_moe_gate", il);
+             } else {
+                 cur = up;
+             }
+ 
+             if (gate_exps_b) {
+                 cur = ggml_add_id(ctx0, cur, gate_exps_b, ids);
+                 cb(cur, "ffn_moe_gate_biased", il);
+@@ -2769,33 +2858,49 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+ 
+         llm_graph_amax_src1 amax_src1 = { nullptr, nullptr };
+ 
+         if (use_amax) {
+             amax_src1 = build_amax_src1_f16(cur);
+             cur = amax_src1.res;
+         }
+ 
+-        ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, mm_ids, cached); // [n_embd, n_expert_used, n_tokens]
++        ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, mm_ids, cached, !dmoe_mixed); // [n_embd, n_expert_used, n_tokens]
+         cb(experts, "ffn_moe_down", il);
  
          if (amax_src1.scale_s) {
              experts = ggml_mul(ctx0, experts, amax_src1.scale_s);
@@ -4096,22 +4210,13 @@ index 0e4a4ea12..b5fb9e17b 100644
          return experts;
      };
  
--    ggml_tensor * experts = build_experts(cur, selected_experts, cache.slots, true);
-+    // with mixed execution the ids are slots, and host rows join after the matmul: scale by expert later
-+    ggml_tensor * down_s_late = nullptr;
-+    if (down_exps_s && dmoe_mixed) {
-+        down_s_late = down_exps_s;
-+        down_exps_s = nullptr;
-+    }
-+
-+    ggml_tensor * experts = build_experts(cur, selected_experts, dmoe_mixed ? expert_ids : cache.slots, !dmoe_mixed);
-     if (cache.cpu_ids != nullptr) {
-         // the cached experts and the misses computed from the host experts, each reads the others as zero
-         // the cached experts come first in the graph, so that they are computed while the misses are
-         ggml_build_forward_expand(gf, experts);
-         experts = ggml_add(ctx0, experts, build_experts(cur, selected_experts, cache.cpu_ids, false));
-         cb(experts, "ffn_moe_down_merged", il);
-     }
+     ggml_tensor * experts = cache.slots == nullptr ?
+-        build_experts(cur, selected_experts, nullptr, true) :
++        build_experts(cur, selected_experts, dmoe_mixed ? expert_ids : nullptr, !dmoe_mixed) :
+         moe_cache->build_experts(*this, cache, cur, selected_experts,
+                 [](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached, void * user_data) {
+                     return (*static_cast<decltype(build_experts) *>(user_data))(cur, ids, mm_ids, cached);
+                 }, &build_experts);
  
 +#ifdef TOSH_ENABLE_DYNAMIC_MOE
 +    if (dmoe_slots != nullptr) {
@@ -4123,26 +4228,25 @@ index 0e4a4ea12..b5fb9e17b 100644
 +        cb(experts, "ffn_moe_dmoe_join_wide", il);
 +    }
 +#endif
-+    if (down_s_late) {
-+        ggml_tensor * s = ggml_reshape_3d(ctx0, down_s_late, 1, down_s_late->ne[0], 1);
-+        s = ggml_repeat_4d(ctx0, s, 1, down_s_late->ne[0], n_tokens, 1);
-+        s = ggml_get_rows(ctx0, s, selected_experts);
-+        experts = ggml_mul(ctx0, experts, s);
++    // with mixed execution the host rows join without the down scale, so every row takes it here
++    if (dmoe_mixed && down_s) {
++        experts = ggml_mul(ctx0, experts, expert_scale(down_s, selected_experts));
++        cb(experts, "ffn_moe_down_scaled", il);
 +    }
 +
-     if (down_exps_s) {
-         cb(experts, "ffn_moe_down_scaled", il);
-     }
- 
      if (down_exps_b) {
          experts = ggml_add_id(ctx0, experts, down_exps_b, selected_experts);
          cb(experts, "ffn_moe_down_biased", il);
      }
+ 
+     // an expert output can be scaled by a norm weight, then normalized, before the router weights apply
+     // ergo: each expert has its own norm weight [n_embd, n_expert], applied after the norm
+     if (post_exp_norm && arch != LLM_ARCH_ERGO) {
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index b5f3de2d8..c8d1f8f95 100644
+index e64795c549..c7d052234a 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
-@@ -1229,16 +1229,17 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+@@ -1231,16 +1231,17 @@ struct ggml_tensor * llama_model_loader::create_tensor(
          const ctx_key key { buft, is_lazy };
  
          auto it = ctx_map.find(key);
@@ -4161,7 +4265,7 @@ index b5f3de2d8..c8d1f8f95 100644
                  /*.mem_size   =*/ ctx_size,
                  /*.mem_buffer =*/ NULL,
 diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
-index 55653b1ca..35a06ff19 100644
+index 42057f63a8..6912f838c4 100644
 --- a/src/llama-model-loader.h
 +++ b/src/llama-model-loader.h
 @@ -41,16 +41,22 @@ struct llama_model_loader {
@@ -4188,7 +4292,7 @@ index 55653b1ca..35a06ff19 100644
              int a_layer = -1;
              int b_layer = -1;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index efc845ede..42f613abb 100644
+index 492bb8ca65..4c11f32f1f 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -1,14 +1,15 @@
@@ -4218,14 +4322,14 @@ index efc845ede..42f613abb 100644
  #include <cfloat>
 +#include <cstdlib>
  #include <cstdint>
+ #include <cstdlib>
  #include <cstring>
  #include <cmath>
  #include <functional>
  #include <map>
  #include <numeric>
  #include <regex>
- #include <sstream>
-@@ -2162,16 +2164,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2177,16 +2179,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
  
      // load tensor data
      for (auto & [ctx, bufs] : ctx_bufs) {
@@ -4237,14 +4341,14 @@ index efc845ede..42f613abb 100644
 +    llama_tosh_dmoe_init(layers, hparams);
 +
      if (use_mmap_buffer) {
-         for (auto & mapping : ml.mappings) {
-             pimpl->mappings.emplace_back(std::move(mapping));
+         for (size_t idx = 0; idx < ml.mappings.size(); idx++) {
+             pimpl->mapping_paths.emplace_back(ml.files.at(idx)->path());
+             pimpl->mappings.emplace_back(std::move(ml.mappings[idx]));
          }
      }
  
-     load_tensors_hadamard();
- 
-@@ -3581,16 +3585,17 @@ llama_model_params llama_model_default_params() {
+     if (per_layer_tok_embd_s) {
+@@ -3734,16 +3738,17 @@ llama_model_params llama_model_default_params() {
      return result;
  }
  
@@ -4264,10 +4368,10 @@ index efc845ede..42f613abb 100644
  int32_t llama_model_n_embd(const llama_model * model) {
 diff --git a/src/llama-tosh-dmoe.cpp b/src/llama-tosh-dmoe.cpp
 new file mode 100644
-index 000000000..a724a49cb
+index 0000000000..530cbce155
 --- /dev/null
 +++ b/src/llama-tosh-dmoe.cpp
-@@ -0,0 +1,1899 @@
+@@ -0,0 +1,1888 @@
 +#include "llama-tosh-dmoe.h"
 +
 +#include "llama-impl.h"
@@ -4307,13 +4411,10 @@ index 000000000..a724a49cb
 +#define DMOE_PAUSE() do {} while (0)
 +#endif
 +
-+static std::unordered_map<const ggml_tensor *, llama_tosh_dmoe_layer> g_layers;
 +
-+const llama_tosh_dmoe_layer * llama_tosh_dmoe_layer_of(const ggml_tensor * gate_exps) {
 +    if (g_layers.empty() || gate_exps == nullptr) {
 +        return nullptr;
 +    }
-+    const auto it = g_layers.find(gate_exps);
 +    return it == g_layers.end() ? nullptr : &it->second;
 +}
 +
@@ -4327,7 +4428,6 @@ index 000000000..a724a49cb
 +void llama_tosh_dmoe_context_closed() {}
 +void llama_tosh_dmoe_shutdown() {}
 +bool llama_tosh_dmoe_observe_prefill() { return false; }
-+bool llama_tosh_dmoe_accept(const llama_tosh_dmoe_layer *, int, float, float, bool, bool) { return false; }
 +int  llama_tosh_dmoe_rare_rows() { return 0; }
 +int  llama_tosh_dmoe_rare_tail() { return 0; }
 +int  llama_tosh_dmoe_wide_min_tokens() { return 1 << 30; }
@@ -4350,7 +4450,6 @@ index 000000000..a724a49cb
 +    bool fused = false;             // gate holds gate and up, one after the other, and up is null
 +    // per-expert gate/up biases, copied at load; the down bias is added on the GPU after the join
 +    std::vector<float> gate_b, up_b;
-+    // activation the graph registered for this layer: -1 none yet, 0 silu, 1 swiglu_oai, 2 gelu
 +    std::atomic<int> act{-1};
 +    float alpha = 0.0f, limit = 0.0f;
 +    host_bank() = default;
@@ -4491,7 +4590,6 @@ index 000000000..a724a49cb
 +                float * hr = h.data() + (size_t) i*n_ff;
 +                if (gb) sg += gb[r];
 +                if (ub) su += ub[r];
-+                if (act == 1) {
 +                    // same form as ggml_swiglu_oai
 +                    const float x = std::min(sg, bank->limit);
 +                    const float y = std::clamp(su, -bank->limit, bank->limit);
@@ -5647,7 +5745,6 @@ index 000000000..a724a49cb
 +
 +}
 +
-+bool llama_tosh_dmoe_accept(const llama_tosh_dmoe_layer * dl, int act, float alpha, float limit, bool gate_b, bool up_b) {
 +    if (g_exec == nullptr || dl == nullptr || dl->il < 0 || dl->il >= (int) g_exec->banks.size()) {
 +        return false;
 +    }
@@ -5655,10 +5752,8 @@ index 000000000..a724a49cb
 +    if (b.gate == nullptr || gate_b != !b.gate_b.empty() || up_b != !b.up_b.empty()) {
 +        return false;
 +    }
-+    if (act < 0 || act > 2 || (act == 1 && !(alpha > 0.0f && limit > 0.0f))) {
 +        return false;
 +    }
-+    // graphs are built on one thread; the first one fixes the layer's activation
 +    if (b.act.load() < 0) {
 +        b.alpha = alpha;
 +        b.limit = limit;
@@ -5807,6 +5902,7 @@ index 000000000..a724a49cb
 +void llama_tosh_dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & hparams) {
 +    const char * path      = getenv("TOSH_DMOE_RESIDENCY");
 +    const char * cache_mib = getenv("TOSH_DMOE_CACHE_MIB");
++        for (const llama_layer & L : layers) {
 +    if ((path == nullptr && cache_mib == nullptr) || g_exec != nullptr) {
 +        return;
 +    }
@@ -6042,7 +6138,6 @@ index 000000000..a724a49cb
 +        }
 +        ggml_backend_tensor_set(dl.residency, slot_of[il].data(), 0, sizeof(int32_t)*n_expert);
 +        n_resident += resident[il].size();
-+        g_layers[dmoe_gate(L)] = dl;
 +    }
 +
 +    const char * nt = getenv("TOSH_DMOE_THREADS");
@@ -6117,7 +6212,6 @@ index 000000000..a724a49cb
 +        pol->layers.assign(n_layer, nullptr);
 +        pol->free_list.resize(n_layer);
 +        for (auto & [il, dl] : made) {
-+            pol->layers[il] = &g_layers[dmoe_gate(layers[il])];
 +            for (int s = quota - 1; s >= 0; --s) pol->free_list[il].push_back(s);
 +        }
 +        const size_t nk = (size_t) n_layer*n_expert;
@@ -6145,7 +6239,6 @@ index 000000000..a724a49cb
 +    g_fixed_slots = slot_of;
 +    for (auto & [il, dl] : made) {
 +        const llama_layer & L = layers[il];
-+        g_layer_by_il[il] = &g_layers[dmoe_gate(L)];
 +        g_bank_refs[dmoe_gate(L)->data] = { il, 0, dmoe_gate(L) };
 +        if (L.ffn_up_exps) g_bank_refs[L.ffn_up_exps->data] = { il, 1, L.ffn_up_exps };
 +        g_bank_refs[L.ffn_down_exps->data] = { il, 2, L.ffn_down_exps };
@@ -6169,10 +6262,10 @@ index 000000000..a724a49cb
 +#endif
 diff --git a/src/llama-tosh-dmoe.h b/src/llama-tosh-dmoe.h
 new file mode 100644
-index 000000000..2ae3adf06
+index 0000000000..751996a790
 --- /dev/null
 +++ b/src/llama-tosh-dmoe.h
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,49 @@
 +#pragma once
 +
 +#include "ggml.h"
@@ -6199,8 +6292,6 @@ index 000000000..2ae3adf06
 +void llama_tosh_dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & hparams);
 +
 +// Whether the host executor can run this layer's experts: act 0 is silu, 1 swiglu_oai(alpha, limit), 2 gelu,
-+// and the gate/up biases the graph adds must be the ones copied at load.
-+bool llama_tosh_dmoe_accept(const llama_tosh_dmoe_layer * dl, int act, float alpha, float limit, bool gate_b, bool up_b);
 +
 +// Whether wide batches report their routing to the residency policy.
 +bool llama_tosh_dmoe_observe_prefill();
@@ -6224,11 +6315,9 @@ index 000000000..2ae3adf06
 +// Stops the host executor and the residency policy before the model's buffers go away.
 +void llama_tosh_dmoe_shutdown();
 +
-+// The mixed-execution state for the layer whose gate bank is `gate_exps`, or null.
-+const llama_tosh_dmoe_layer * llama_tosh_dmoe_layer_of(const ggml_tensor * gate_exps);
 diff --git a/tosh-moe/tosh-dmoe.cpp b/tosh-moe/tosh-dmoe.cpp
 new file mode 100644
-index 000000000..f1b201aeb
+index 0000000000..f1b201aebd
 --- /dev/null
 +++ b/tosh-moe/tosh-dmoe.cpp
 @@ -0,0 +1,446 @@
@@ -6680,7 +6769,7 @@ index 000000000..f1b201aeb
 +void tosh_dmoe_clear_failure(void)   { g_failed.store(nullptr); }
 diff --git a/tosh-moe/tosh-dmoe.h b/tosh-moe/tosh-dmoe.h
 new file mode 100644
-index 000000000..cc40c42f8
+index 0000000000..cc40c42f88
 --- /dev/null
 +++ b/tosh-moe/tosh-dmoe.h
 @@ -0,0 +1,215 @@
@@ -6901,10 +6990,10 @@ index 000000000..cc40c42f8
 +#endif
 diff --git a/tosh-moe/tosh-hostcache.cpp b/tosh-moe/tosh-hostcache.cpp
 new file mode 100644
-index 000000000..3cb87e8cf
+index 0000000000..d044b34c04
 --- /dev/null
 +++ b/tosh-moe/tosh-hostcache.cpp
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,134 @@
 +#ifdef __APPLE__
 +#include <sys/sysctl.h>
 +#endif
@@ -6943,6 +7032,7 @@ index 000000000..3cb87e8cf
 +    return true;
 +}
 +
++            std::lock_guard<std::mutex> lock(g.m);
 +    std::lock_guard<std::mutex> lock(g.m);
 +    std::lock_guard<std::mutex> lock(g.m);
 +            char err[256];
@@ -6953,6 +7043,9 @@ index 000000000..3cb87e8cf
 +// slots from the moment the model finishes loading, past ready, until the budget or the slots run
 +// out. Demand never waits on it: an entry is published only once read, and last in line for eviction.
 +            for (int key; (key = (*next)++) < n_keys;) {
++                {
++                    std::lock_guard<std::mutex> lock(g.m);
++                std::lock_guard<std::mutex> lock(g.m);
 +    {
 +        std::lock_guard<std::mutex> lock(g.m);
 +    {
@@ -7037,7 +7130,7 @@ index 000000000..3cb87e8cf
 +            (unsigned long long) g.prefetches, (unsigned long long) g.stored);
 diff --git a/tosh-moe/tosh-hostcache.h b/tosh-moe/tosh-hostcache.h
 new file mode 100644
-index 000000000..103e5b32f
+index 0000000000..103e5b32fe
 --- /dev/null
 +++ b/tosh-moe/tosh-hostcache.h
 @@ -0,0 +1,8 @@

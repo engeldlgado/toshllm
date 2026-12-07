@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index 77e565c25..ffa78f7e0 100644
+index 326b586c7..737b7555b 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -4085,18 +4085,42 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
@@ -46,10 +46,10 @@ index 77e565c25..ffa78f7e0 100644
      // number of nodes encoded by the main thread (empirically determined)
      // the split was tuned on unified memory; TOSH_N_MAIN overrides it to A/B the share here
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 6472a277e..74c27cf44 100644
+index 423ef85a1..de4f6af14 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -119,16 +119,22 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cpy(ggml_metal_l
+@@ -120,16 +120,22 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cpy(ggml_metal_l
      snprintf(base, 256, "kernel_cpy_%s%s_%s", contig ? "contig_" : "", ggml_metal_tname_pair(lib, tsrc, tdst), ggml_metal_tname_pair(lib, tdst, tsrc));
      snprintf(name, 256, "%s", base);
  
@@ -67,12 +67,12 @@ index 6472a277e..74c27cf44 100644
      return res;
  }
  
- ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_pool_1d(ggml_metal_library_t lib, const ggml_tensor * op, ggml_op_pool op_pool) {
-     GGML_ASSERT(ggml_is_contiguous(op->src[0]));
-     GGML_ASSERT(op->src[0]->type == GGML_TYPE_F32 && op->src[0]->type == op->type);
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mat_scale(ggml_metal_library_t lib) {
+     const char * name = "kernel_mul_mat_scale";
  
-     const char * pool_str = "undefined";
-@@ -902,16 +908,83 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+@@ -920,30 +926,102 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(
          ggml_metal_cv_free(cv);
      }
  
@@ -156,7 +156,26 @@ index 6472a277e..74c27cf44 100644
          res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
      }
  
-@@ -1301,16 +1374,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+     res.nsg = 1;
+     res.smem = 0;
+ 
+     return res;
+ }
+ 
++        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++
++    res.nsg = 1;
++    res.smem = 0;
+ 
+     return res;
+ }
+ 
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_solve_tri(ggml_metal_library_t lib, const ggml_tensor * op) {
+     char base[256];
+     char name[256];
+ 
+@@ -1331,16 +1409,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
              default: wide = TOSH_ENV("TOSH_MM_WIDE_ALL") != nullptr && op->ne[0] >= wide_ext_floor; break;
          }
      }
@@ -174,7 +193,7 @@ index 6472a277e..74c27cf44 100644
      // iq4_nl is the one type this kernel does not suit at every batch: it costs 3.9% at 256
      // tokens and gains 1.0% at 512, so it takes a floor rather than lose the gain.
      static const int w64_floor_env = []() {
-@@ -1319,16 +1393,25 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
+@@ -1349,16 +1428,23 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm(ggml_meta
      }();
      const int w64_floor = w64_floor_env ? w64_floor_env :
                            (tsrc0 == GGML_TYPE_IQ4_NL ? 384 : 0);
@@ -190,17 +209,15 @@ index 6472a277e..74c27cf44 100644
 +                           !(wide && tsrc0 == GGML_TYPE_F32) &&
 +                           TOSH_ENV("TOSH_MM_GRAD_BF16_DISABLE") == nullptr;
 +
-+    snprintf(base, 256, "kernel_mul_mm_%s_%s%s%s%s", ggml_metal_tname_pair(lib, tsrc0, tsrc1), ggml_type_name(tsrc1),
-+             grad_bf16 ? "_gb" : "", wide ? "_w" : "", w64 ? "_w64" : "");
-     // measured on 32 lanes only; the 64-lane tile lives in its own kernel
-     const bool uniform_scale = (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q5_K) && wide && !w64 &&
-                                use_mm_manual && !has_tensor && simd_width == 32 &&
-                                TOSH_ENV("TOSH_MM_UNIFORM_SCALE_DISABLE") == nullptr;
+     const bool use_tensor = has_tensor && !prec_f32;
  
-     snprintf(name, 256, "%s_bci=%d_bco=%d_ne12=%d_ne13=%d_r2=%d_r3=%d_mm=%d_db=%d_af=%d_us=%d",
-              base, bc_inp, bc_out, ne12, ne13, r2, r3, use_mm_manual + 2*narrow, use_mm_double_buffer, acc_f32, uniform_scale);
+     // src0 in the operand type can wrap device memory directly, which requires aligned rows
+     const bool direct = use_tensor &&
+         (tsrc0 == GGML_TYPE_F16 || (tsrc0 == GGML_TYPE_BF16 && ggml_metal_device_get_props(ggml_metal_library_get_device(lib))->has_bfloat)) &&
+         (op->src[0]->nb[1] % 16 == 0) && ((uintptr_t) op->src[0]->data % 16 == 0);
  
-@@ -3929,8 +4012,69 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_count_equal(ggml
+     const char * infix  = direct ? "_tensor_direct" : (use_tensor ? "_tensor" : "");
+@@ -4083,8 +4169,69 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_count_equal(ggml
          ggml_metal_cv_free(cv);
      }
  
@@ -271,10 +288,10 @@ index 6472a277e..74c27cf44 100644
 +    return res;
 +}
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 7531d7b1f..670cfdcc9 100644
+index 6ca1ea0bb..1e9bc8903 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -138,29 +138,36 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_unary
+@@ -139,29 +139,36 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_unary
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_silu_back         (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_glu               (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sum               (ggml_metal_library_t lib, const struct ggml_tensor * op);
@@ -312,18 +329,20 @@ index 7531d7b1f..670cfdcc9 100644
  // rows per simdgroup of the few-column mat-vec for this type, lane width and column count,
  // 0 if the batch does not take it
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index e8efd2af2..a54d31767 100644
+index 82ec8306d..8f1dc19be 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -2717,16 +2717,106 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+@@ -2844,17 +2844,107 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
          case GGML_OP_ARGMAX:
              // wave64: shmem is sized and split by the real width instead of N_SIMDWIDTH.
              return has_simdgroup_reduction || wave64_decode;
          case GGML_OP_NORM:
-         case GGML_OP_RMS_NORM:
              // wave64: norm/rms_norm kernels are width-agnostic (simd_sum + shmem sized by
              // the real width), so allow them on GPU behind the decode opt-in.
              return (has_simdgroup_reduction || wave64_decode) && (ggml_is_contiguous_rows(op->src[0]));
+         case GGML_OP_RMS_NORM:
+-            return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32 && (ggml_is_contiguous_rows(op->src[0]));
++            return (has_simdgroup_reduction || wave64_decode) && op->src[0]->type == GGML_TYPE_F32 && (ggml_is_contiguous_rows(op->src[0]));
 +        // the backward kernels reduce with 32-lane shared memory, so 64-lane GPUs keep them on the CPU
 +        case GGML_OP_RMS_NORM_BACK:
 +            return has_simdgroup_reduction && dev->props.simd_width == 32 &&
@@ -416,13 +435,13 @@ index e8efd2af2..a54d31767 100644
 +            }
          case GGML_OP_ROPE:
          case GGML_OP_ROPE_BACK:
-             return ggml_rope_get_truncate(op);
+             return ggml_rope_get_truncate(op) && (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16);
          case GGML_OP_IM2COL:
              return ggml_is_contiguous(op->src[1]) && op->src[1]->type == GGML_TYPE_F32 && (op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_F32);
          case GGML_OP_CONV_2D:
              return ggml_is_contiguous(op->src[0]) &&
                     op->src[1]->type == GGML_TYPE_F32 &&
-@@ -2826,16 +2916,21 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+@@ -2962,16 +3052,21 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                  float max_bias = 0.0f;
                  float softcap  = 0.0f;
                  memcpy(&max_bias, ((const int32_t *) op->op_params) + 1, sizeof(float));
@@ -445,10 +464,10 @@ index e8efd2af2..a54d31767 100644
                  // dk 72 is vision-only and f16-only: it is not a whole number of
                  // 32-element quant blocks, so K/V can never be quantized there.
 diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
-index a86432926..d6c250400 100644
+index f2748f98e..492231403 100644
 --- a/ggml/src/ggml-metal/ggml-metal-impl.h
 +++ b/ggml/src/ggml-metal/ggml-metal-impl.h
-@@ -728,16 +728,31 @@ typedef struct {
+@@ -751,16 +751,31 @@ typedef struct {
      int32_t  nef2[3];
      int32_t  nef3[3];
      uint64_t nbf1[3];
@@ -480,7 +499,7 @@ index a86432926..d6c250400 100644
      uint64_t nb00;
      uint64_t nb01;
      uint64_t nb02;
-@@ -1011,16 +1026,60 @@ typedef struct {
+@@ -1040,16 +1055,60 @@ typedef struct {
      uint64_t nb3;
      float    scale;
      float    max_bias;
@@ -541,13 +560,13 @@ index a86432926..d6c250400 100644
      uint64_t nb01;
      uint64_t nb02;
      int64_t  ne10;
-@@ -1109,16 +1168,33 @@ typedef struct {
-     uint64_t nb2;
-     uint64_t nb3;
-     uint64_t s_nb1;  // cache row stride when the state is read straight from the cache
-     uint64_t sd_nb1; // cache row stride when the new state is written straight into it
-     float    eps_q;  // l2 norm of q and k done in the kernel: x / sqrt(sum(x^2) + eps)
-     float    eps_k;
+@@ -1149,16 +1208,33 @@ typedef struct {
+     uint64_t nb71;   // pend_v
+     uint64_t nb72;
+     uint64_t nb73;
+     uint64_t nb81;   // pend_gb
+     uint64_t nb82;
+     uint64_t nb83;
  } ggml_metal_kargs_gated_delta_net;
  
 +typedef struct {
@@ -576,10 +595,10 @@ index a86432926..d6c250400 100644
      int32_t  ne00;
      int32_t  ne01;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index a16bc7b5d..a0aeb0d9a 100644
+index 1351f63d0..4f1db47b8 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -502,16 +502,24 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+@@ -507,16 +507,24 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
          case GGML_OP_RWKV_WKV7:
              {
                  n_fuse = ggml_metal_op_rwkv(ctx, idx);
@@ -604,7 +623,7 @@ index a16bc7b5d..a0aeb0d9a 100644
              {
                  n_fuse = ggml_metal_op_solve_tri(ctx, idx);
              } break;
-@@ -557,16 +565,41 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+@@ -562,16 +570,41 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
              {
                  n_fuse = ggml_metal_op_group_norm(ctx, idx);
              } break;
@@ -646,7 +665,7 @@ index a16bc7b5d..a0aeb0d9a 100644
          case GGML_OP_IM2COL:
              {
                  n_fuse = ggml_metal_op_im2col(ctx, idx);
-@@ -2177,16 +2210,17 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
+@@ -2199,16 +2232,17 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
          /*.ne2  =*/ ne2,
          /*.nb0  =*/ nb0,
          /*.nb1  =*/ nb1,
@@ -664,7 +683,7 @@ index a16bc7b5d..a0aeb0d9a 100644
      if (use_batched) {
          // Determine the smallest power of 2 that's >= ne1, but <= 256
          int BATCH_SIZE;
-@@ -2522,16 +2556,212 @@ static bool ggml_metal_gdn_state_skip(ggml_metal_op_t ctx, int idx) {
+@@ -2544,16 +2578,212 @@ static bool ggml_metal_gdn_state_skip(ggml_metal_op_t ctx, int idx) {
                  return true;
              }
              return false;
@@ -877,7 +896,7 @@ index a16bc7b5d..a0aeb0d9a 100644
  
      const bool use_fusion = ctx->use_fusion();
      const int  debug_fusion = ggml_metal_fusion_info_debug(ctx->finfo);
-@@ -2885,21 +3115,42 @@ int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
+@@ -2925,21 +3155,42 @@ int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
          ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
          ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         2);
  
@@ -920,7 +939,7 @@ index a16bc7b5d..a0aeb0d9a 100644
      };
  
      int64_t nk0 = ne00;
-@@ -3856,16 +4107,100 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+@@ -3954,16 +4205,100 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
      if (const int n_fuse = ggml_metal_op_mul_mat_qvk(ctx, idx)) {
          return n_fuse;
      }
@@ -1021,7 +1040,7 @@ index a16bc7b5d..a0aeb0d9a 100644
      GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
  
      GGML_ASSERT(ne00 == ne10);
-@@ -4929,16 +5264,17 @@ static ggml_metal_pipeline_with_params ggml_metal_fa_amd_pipeline(ggml_metal_lib
+@@ -5051,16 +5386,17 @@ static ggml_metal_pipeline_with_params ggml_metal_fa_amd_pipeline(ggml_metal_lib
          refused.insert(name);
      }
      return pipeline;
@@ -1039,7 +1058,7 @@ index a16bc7b5d..a0aeb0d9a 100644
          case GGML_TYPE_TURBO4_0: return "turbo4";
          default:             return nullptr;
      }
-@@ -8857,8 +9193,310 @@ int ggml_metal_op_count_equal(ggml_metal_op_t ctx, int idx) {
+@@ -9144,8 +9480,310 @@ int ggml_metal_op_count_equal(ggml_metal_op_t ctx, int idx) {
          ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op), 3);
  
          ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
@@ -1351,7 +1370,7 @@ index a16bc7b5d..a0aeb0d9a 100644
 +    return 1;
 +}
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
-index f7d5ec00f..686f293de 100644
+index 9d7de4c1c..6969222fc 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.h
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.h
 @@ -40,16 +40,18 @@ size_t ggml_metal_op_mul_mat_id_extra_ids(const struct ggml_tensor * op);
@@ -1369,11 +1388,11 @@ index f7d5ec00f..686f293de 100644
  
  size_t ggml_metal_op_argmax_extra(const struct ggml_tensor * op);
  
- int ggml_metal_op_concat            (ggml_metal_op_t ctx, int idx);
- int ggml_metal_op_repeat            (ggml_metal_op_t ctx, int idx);
- int ggml_metal_op_acc               (ggml_metal_op_t ctx, int idx);
- int ggml_metal_op_unary             (ggml_metal_op_t ctx, int idx);
-@@ -59,21 +61,29 @@ int ggml_metal_op_sum_rows          (ggml_metal_op_t ctx, int idx);
+ // return true if the top-k op uses the radix path
+ bool ggml_metal_op_top_k_use_radix(const struct ggml_tensor * op, int simd_width);
+ 
+ size_t ggml_metal_op_top_k_extra(const struct ggml_tensor * op, int simd_width);
+@@ -66,21 +68,29 @@ int ggml_metal_op_sum_rows          (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_cumsum            (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_get_rows          (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_set_rows          (ggml_metal_op_t ctx, int idx);
@@ -1404,7 +1423,7 @@ index f7d5ec00f..686f293de 100644
  int ggml_metal_op_fwht_fused        (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_mul_mat           (ggml_metal_op_t ctx, int idx);
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index ff0f0b520..b011baf28 100644
+index 6c95dba06..86d6d5709 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -322,16 +322,24 @@ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_
@@ -1431,12 +1450,12 @@ index ff0f0b520..b011baf28 100644
              } break;
          case GGML_OP_TOP_K:
              {
-                 res = 2*sizeof(int32_t)*ggml_nelements(tensor->src[0]);
+                 res += ggml_metal_op_top_k_extra(tensor, ggml_metal_device_get_props((ggml_metal_device_t) buft->device->context)->simd_width);
 diff --git a/ggml/src/ggml-metal/kernels/binbcast.metal b/ggml/src/ggml-metal/kernels/binbcast.metal
-index 3d05a2adf..da3b4366c 100644
+index 7ded5c49d..ad0b743e9 100644
 --- a/ggml/src/ggml-metal/kernels/binbcast.metal
 +++ b/ggml/src/ggml-metal/kernels/binbcast.metal
-@@ -236,10 +236,45 @@ kernel void kernel_repeat(
+@@ -354,10 +354,45 @@ kernel void kernel_repeat(
  
  typedef decltype(kernel_repeat<float>) kernel_repeat_t;
  
@@ -1483,7 +1502,7 @@ index 3d05a2adf..da3b4366c 100644
  template [[host_name("kernel_repeat_i32")]] kernel kernel_repeat_t kernel_repeat<int>;
  template [[host_name("kernel_repeat_i16")]] kernel kernel_repeat_t kernel_repeat<short>;
 diff --git a/ggml/src/ggml-metal/kernels/fa.metal b/ggml/src/ggml-metal/kernels/fa.metal
-index 1a302e20d..c02e45e2b 100644
+index 202c476b4..6d39c7cc5 100644
 --- a/ggml/src/ggml-metal/kernels/fa.metal
 +++ b/ggml/src/ggml-metal/kernels/fa.metal
 @@ -654,16 +654,17 @@ template [[host_name("kernel_flash_attn_ext_tile_amd_dk" #dk "_" nm)]] kernel fl
@@ -1524,10 +1543,10 @@ index 1a302e20d..c02e45e2b 100644
  FA_AMD_PF_PAIR("kq8_0_vq4_0", block_q8_0, 8, dequantize_q8_0_t4_h2, block_q4_0, 8, dequantize_q4_0_t4)
  FA_AMD_PF_PAIR("kq4_0_vq8_0", block_q4_0, 8, dequantize_q4_0_t4, block_q8_0, 8, dequantize_q8_0_t4_h2)
 diff --git a/ggml/src/ggml-metal/kernels/gated_delta_net.metal b/ggml/src/ggml-metal/kernels/gated_delta_net.metal
-index cbb970a78..7446e8671 100644
+index 147345c93..2656873f2 100644
 --- a/ggml/src/ggml-metal/kernels/gated_delta_net.metal
 +++ b/ggml/src/ggml-metal/kernels/gated_delta_net.metal
-@@ -479,10 +479,1089 @@ kernel void kernel_gated_delta_net_impl(
+@@ -599,10 +599,1089 @@ kernel void kernel_gated_delta_net_impl(
  }
  
  typedef decltype(kernel_gated_delta_net_impl<float4, 4>) kernel_gated_delta_net_t;
@@ -2618,7 +2637,7 @@ index cbb970a78..7446e8671 100644
 +    }
 +}
 diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
-index 321127060..ea9447a0a 100644
+index 40f5b0a2d..8c4f0863d 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mm.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
 @@ -8,16 +8,22 @@ constant short FC_mul_mm_ne13  [[function_constant(FC_MUL_MM + 3)]];
@@ -2760,7 +2779,7 @@ index 321127060..ea9447a0a 100644
              (r0 + 32*(sgitg &  1)) + \
              (uint64_t) (r1 + 16*(sgitg >> 1))*args.ne0 + (uint64_t) im*args.ne1*args.ne0;
  
-@@ -1192,18 +1236,23 @@ template [[host_name("kernel_mul_mm_iq2_xxs_f32_w")]]   kernel mul_mm_t kernel_m
+@@ -1192,17 +1236,23 @@ template [[host_name("kernel_mul_mm_iq2_xxs_f32_w")]]   kernel mul_mm_t kernel_m
  template [[host_name("kernel_mul_mm_iq1_m_f32_w")]]   kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_iq1_m,   QK_NL, dequantize_iq1_m,   float,  float4x4,  float, float2x4, 8>;
  template [[host_name("kernel_mul_mm_iq1_s_f32_w")]]   kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_iq1_s,   QK_NL, dequantize_iq1_s,   float,  float4x4,  float, float2x4, 8>;
  template [[host_name("kernel_mul_mm_pq2_0_f32_w")]]   kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_pq2_0,   8,     dequantize_pq2_0,   float,  float4x4,  float, float2x4, 8>;
@@ -2769,8 +2788,7 @@ index 321127060..ea9447a0a 100644
  template [[host_name("kernel_mul_mm_f32_f32")]]     kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   float4x4,      1,     dequantize_f32,     float,  float4x4,  float, float2x4>;
  template [[host_name("kernel_mul_mm_f16_f32")]]     kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   half4x4,       1,     dequantize_f16,     half,   half4x4,   float, float2x4>;
  #if defined(GGML_METAL_HAS_BF16)
--template [[host_name("kernel_mul_mm_bf16_f32")]]    kernel mul_mm_t kernel_mul_mm<bfloat, bfloat4x4, simdgroup_bfloat8x8, bfloat, bfloat2x4, simdgroup_bfloat8x8, bfloat4x4,     1,     dequantize_bf16,    bfloat, bfloat4x4, float,  float2x4>;
--template [[host_name("kernel_mul_mm_bf16_bf16")]]   kernel mul_mm_t kernel_mul_mm<bfloat, bfloat4x4, simdgroup_bfloat8x8, bfloat, bfloat2x4, simdgroup_bfloat8x8, bfloat4x4,     1,     dequantize_bf16,    bfloat, bfloat4x4, bfloat, bfloat2x4>;
+-template [[host_name("kernel_mul_mm_id_bf16_f32")]]    kernel mul_mm_id kernel_mul_mm_id<bfloat, bfloat, bfloat4x4, 1, dequantize_bf16, bfloat, float>;
 +// gradients: the f32 operand is staged as bfloat, which keeps the f32 range (a gradient past 65504 is inf in half)
 +template [[host_name("kernel_mul_mm_f32_f32_gb")]]   kernel mul_mm_t kernel_mul_mm<bfloat, bfloat4x4, simdgroup_bfloat8x8, bfloat, bfloat2x4, simdgroup_bfloat8x8, float4x4, 1,  dequantize_f32,     float,  float4x4,  float, float2x4>;
 +template [[host_name("kernel_mul_mm_f16_f32_gb")]]   kernel mul_mm_t kernel_mul_mm<bfloat, bfloat4x4, simdgroup_bfloat8x8, bfloat, bfloat2x4, simdgroup_bfloat8x8, half4x4,  1,  dequantize_f16,     half,   half4x4,   float, float2x4>;
@@ -2786,7 +2804,7 @@ index 321127060..ea9447a0a 100644
  template [[host_name("kernel_mul_mm_q1_0_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q1_0,    8,     dequantize_q1_0,    float,  float4x4,  float, float2x4>;
  template [[host_name("kernel_mul_mm_q2_0_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_q2_0,    4,     dequantize_q2_0,    float,  float4x4,  float, float2x4>;
  template [[host_name("kernel_mul_mm_pq2_0_f32")]]    kernel mul_mm_t kernel_mul_mm<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_pq2_0, 8,     dequantize_pq2_0,    float,  float4x4,  float, float2x4>;
-@@ -1343,8 +1392,262 @@ template [[host_name("kernel_mul_mm_id_iq1_s_f16")]]   kernel mul_mm_id kernel_m
+@@ -1350,8 +1400,262 @@ template [[host_name("kernel_mul_mm_id_iq1_s_f16")]]   kernel mul_mm_id kernel_m
  template [[host_name("kernel_mul_mm_id_iq1_m_f16")]]   kernel mul_mm_id kernel_mul_mm_id<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_iq1_m,   QK_NL, dequantize_iq1_m,   float,  float4x4,  half, half2x4>;
  template [[host_name("kernel_mul_mm_id_iq4_nl_f16")]]  kernel mul_mm_id kernel_mul_mm_id<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_iq4_nl,  2,     dequantize_iq4_nl,  float,  float4x4,  half, half2x4>;
  template [[host_name("kernel_mul_mm_id_iq4_xs_f16")]]  kernel mul_mm_id kernel_mul_mm_id<half,   half4x4,   simdgroup_half8x8,   half,   half2x4,   simdgroup_half8x8,   block_iq4_xs,  QK_NL, dequantize_iq4_xs,  float,  float4x4,  half, half2x4>;
@@ -3130,10 +3148,10 @@ index 983d9b5cb..a6260da57 100644
 +    }
 +}
 diff --git a/ggml/src/ggml-metal/kernels/quantize.metal b/ggml/src/ggml-metal/kernels/quantize.metal
-index aff978153..5cd1df10a 100644
+index 16de50de8..c99d6105f 100644
 --- a/ggml/src/ggml-metal/kernels/quantize.metal
 +++ b/ggml/src/ggml-metal/kernels/quantize.metal
-@@ -583,8 +583,54 @@ template [[host_name("kernel_set_rows_f32_i32_q5_1")]]   kernel set_rows_q32_t k
+@@ -832,8 +832,54 @@ template [[host_name("kernel_set_rows_f32_i32_q5_1")]]   kernel set_rows_q32_t k
  template [[host_name("kernel_set_rows_f32_i64_iq4_nl")]] kernel set_rows_q32_t kernel_set_rows_q32<float, int64_t, block_iq4_nl, quantize_iq4_nl>;
  template [[host_name("kernel_set_rows_f32_i32_iq4_nl")]] kernel set_rows_q32_t kernel_set_rows_q32<float, int32_t, block_iq4_nl, quantize_iq4_nl>;
  
@@ -3189,10 +3207,10 @@ index aff978153..5cd1df10a 100644
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
 +    FOR_UNROLL (short k = 0; k < 32; k += 8) {
 diff --git a/ggml/src/ggml-metal/kernels/softmax.metal b/ggml/src/ggml-metal/kernels/softmax.metal
-index 86a3e925d..cc1d00e5d 100644
+index 67965de91..05d4de181 100644
 --- a/ggml/src/ggml-metal/kernels/softmax.metal
 +++ b/ggml/src/ggml-metal/kernels/softmax.metal
-@@ -417,19 +417,462 @@ kernel void kernel_tosh_topk_moe_f32(
+@@ -485,22 +485,464 @@ kernel void kernel_tosh_topk_moe_f32(
      }
  
      if (args.scale != 1.0f) {
@@ -3260,8 +3278,8 @@ index 86a3e925d..cc1d00e5d 100644
 +        threadgroup float * shmem_f32 [[threadgroup(0)]],
 +        uint3   tgpig[[threadgroup_position_in_grid]],
 +        ushort3 tpitg[[thread_position_in_threadgroup]],
-+        ushort  sgitg[[simdgroup_index_in_threadgroup]],
-+        ushort  tiisg[[thread_index_in_simdgroup]],
+         ushort  sgitg[[simdgroup_index_in_threadgroup]],
+         ushort  tiisg[[thread_index_in_simdgroup]],
 +        ushort3   ntg[[threads_per_threadgroup]]) {
 +    if (sgitg == 0) {
 +        shmem_f32[tiisg] = 0.0f;
@@ -3288,7 +3306,7 @@ index 86a3e925d..cc1d00e5d 100644
 +        shmem_f32[sgitg] = sum;
 +    }
 +
-     threadgroup_barrier(mem_flags::mem_threadgroup);
++    threadgroup_barrier(mem_flags::mem_threadgroup);
 +
 +    sum = shmem_f32[tiisg];
 +    sum = simd_sum(sum);
@@ -3655,11 +3673,13 @@ index 86a3e925d..cc1d00e5d 100644
 +FA_BACK_INST(128, "f16", half)
 +FA_BACK_INST(256, "f16", half)
 +#undef FA_BACK_INST
+ template [[host_name("kernel_soft_max_short_f16")]] kernel kernel_soft_max_short_t kernel_soft_max_short<half>;
+ template [[host_name("kernel_soft_max_short_f32")]] kernel kernel_soft_max_short_t kernel_soft_max_short<float>;
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index a28deeb23..f7146a7d0 100644
+index 62dcd97a8..19e420050 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -7366,16 +7366,37 @@ struct test_conv_3d : public test_case {
+@@ -8573,16 +8573,37 @@ struct test_conv_3d : public test_case {
  
          ggml_tensor * out = ggml_conv_3d_direct(ctx, kernel, input, s0, s1, s2, p0, p1, p2, d0, d1, d2, (int)IC, (int)N, (int)OC);
          ggml_set_name(out, "out");
@@ -3697,7 +3717,7 @@ index a28deeb23..f7146a7d0 100644
      const int v; // view (1 << 0: non-cont a (first 3 dim), 1 << 1: non-cont b (first 3 dim), 1 << 2: non-cont a (last 2 dim), 1 << 3: non-cont b (last 2 dim), 1 << 4: transposed b)
  
      std::string vars() override {
-@@ -12693,16 +12714,18 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -15077,16 +15098,18 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
      for (ggml_type type_a : { GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q8_0 }) {
          for (int v : { 0, 4, 8, 12 }) {
              for (int dim : { 0, 1, 2, 3, }) {
@@ -3715,4 +3735,4 @@ index a28deeb23..f7146a7d0 100644
          test_cases.emplace_back(new test_concat(GGML_TYPE_Q8_0, {8192, 2, 1, 1}, dim == 0 ? 4096 : 1, dim, 0));
      }
  
-     // GDN conv_input
+     // contiguous with ne[3] > 65535 (CUDA grid y limit)

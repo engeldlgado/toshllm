@@ -1,8 +1,8 @@
 diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
-index 0b75af0c6..97042f700 100644
+index 536c1c901..4d2d81c3e 100644
 --- a/common/tosh-plan.cpp
 +++ b/common/tosh-plan.cpp
-@@ -661,36 +661,44 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -677,36 +677,44 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
                              kv_env == "turbo4" ? GGML_TYPE_TURBO4_0 : GGML_TYPE_COUNT;
          if (t == GGML_TYPE_COUNT) {
              LOG_WRN("%s: unknown TOSH_AUTO_KV=%s, using auto\n", __func__, kv_env.c_str());
@@ -47,7 +47,7 @@ index 0b75af0c6..97042f700 100644
      p.host_weights_mib = dm[0][0].ok ? std::max(mi.embd_mib, dm[0][0].host_model - mi.bank_mib - mi.lazy_mib) : mi.embd_mib;
      p.host_lazy_mib = mi.lazy_mib;
      const bool runtime = host_policy_runtime() && dmoe_built;
-@@ -900,24 +908,42 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -908,24 +916,42 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
      const size_t n_with_head = reserves.size();
      if (mtp_mib > 0) {
          reserves.push_back(reserve_pref - mtp_mib);
@@ -90,7 +90,7 @@ index 0b75af0c6..97042f700 100644
              if (a) {
                  p.reason = "the requested context and the reserve fit; experts take what is left";
                  return a;
-@@ -945,28 +971,31 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -953,28 +979,31 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
                  if (arena_bare > 0 && sel->arena_mib < (1.0 - max_share)*arena_bare) {
                      evaluate(reserves[n_with_head]);
                      sel = pick_dmoe();
@@ -121,8 +121,8 @@ index 0b75af0c6..97042f700 100644
          p.code   = "PLAN_UNSUPPORTED";
          p.reason = "no configuration fits the requested context with the minimum reserve";
      } else {
-         p.mode = sel->mode; p.kv = sel->kv; p.ubatch = sel->ubatch; p.ncmoe = sel->ncmoe;
-@@ -1086,16 +1115,17 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+         // a dropped head takes its blocks' experts with it: what the host keeps is the trunk's bank
+@@ -1097,16 +1126,17 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
      }
      if (sel && params.cache_ram_mib != 0) {
          const double want = params.cache_ram_mib > 0 ? params.cache_ram_mib : std::max(0.0, left);

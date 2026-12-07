@@ -1,30 +1,27 @@
 diff --git a/src/llama-tosh-dmoe.cpp b/src/llama-tosh-dmoe.cpp
-index ba01dd6ce..56f85f742 100644
+index 32ed30466c..36001dc4a3 100644
 --- a/src/llama-tosh-dmoe.cpp
 +++ b/src/llama-tosh-dmoe.cpp
-@@ -79,18 +79,21 @@ struct host_bank {
+@@ -74,16 +74,18 @@ struct host_bank {
+     const ggml_tensor * gate = nullptr;
      const ggml_tensor * up   = nullptr;
      const ggml_tensor * down = nullptr;
      bool fused = false;             // gate holds gate and up, one after the other, and up is null
      // per-expert gate/up biases, copied at load; the down bias is added on the GPU after the join
      std::vector<float> gate_b, up_b;
-     // activation the graph registered for this layer: -1 none yet, 0 silu, 1 swiglu_oai, 2 gelu
      std::atomic<int> act{-1};
      float alpha = 0.0f, limit = 0.0f;
 +    // the router as floats, kept only when a bounded cache reads experts ahead of the layer
 +    std::vector<float> router, router_b;
      host_bank() = default;
      host_bank(const host_bank & o) : gate(o.gate), up(o.up), down(o.down), fused(o.fused), gate_b(o.gate_b), up_b(o.up_b),
-+        act(o.act.load()), alpha(o.alpha), limit(o.limit), router(o.router), router_b(o.router_b) {}
  };
  
  // A layer's gate bank holds gate and up together when the model fuses them.
  static ggml_tensor * dmoe_gate(const llama_layer & L) { return L.ffn_gate_exps ? L.ffn_gate_exps : L.ffn_gate_up_exps; }
  static bool dmoe_has_bank(const llama_layer & L) {
      return dmoe_gate(L) && L.ffn_down_exps && (L.ffn_gate_exps ? L.ffn_up_exps != nullptr : L.ffn_up_exps == nullptr);
- }
- 
-@@ -440,16 +443,53 @@ struct executor {
+@@ -434,16 +436,53 @@ struct executor {
          us_wide += (uint64_t) ((t1 - t0)*1e6);
          tosh_dmoe_timeline(1, il, t0, t1);
          tosh_dmoe_rare_host_done(il, t0, t1, tosh_dmoe_reach_get() >= jb.value);
@@ -78,7 +75,7 @@ index ba01dd6ce..56f85f742 100644
          if (stage == nullptr || il >= (int) banks.size() || banks[il].gate == nullptr) {
              tosh_dmoe_fail("a mixed layer has no host bank or stage");
              return false;
-@@ -522,18 +562,22 @@ struct executor {
+@@ -516,18 +555,22 @@ struct executor {
              us_quant += (uint64_t) us_since(tq);
  
              if (!pin_misses(il, TOSH_HC_DECODE)) {
@@ -101,7 +98,7 @@ index ba01dd6ce..56f85f742 100644
      }
  
      void leader_main() {
-@@ -638,17 +682,19 @@ struct executor {
+@@ -632,17 +675,19 @@ struct executor {
                      (double) n_wide_miss.load()/n_wide.load(), (double) n_wide_experts.load()/n_wide.load(),
                      us_wide.load()/1e3, (double) us_wide.load()/n_wide.load());
          }
@@ -121,7 +118,7 @@ index ba01dd6ce..56f85f742 100644
          static const int edges[] = { 1, 9, 17, 33, 65, 129, 257, 513, 1 << 16 };
          std::string line = "tosh_dmoe: hit rate by graph";
          for (int b = 0; b + 1 < (int) (sizeof(edges)/sizeof(edges[0])); ++b) {
-@@ -1852,16 +1898,32 @@ static void dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & h
+@@ -1844,16 +1889,32 @@ static void dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & h
          hb.up    = L.ffn_up_exps;
          hb.fused = L.ffn_gate_exps == nullptr;
          hb.down = L.ffn_down_exps;
@@ -155,7 +152,7 @@ index ba01dd6ce..56f85f742 100644
              }
              dst->resize(ggml_nelements(b));
 diff --git a/tosh-moe/tosh-hostcache.cpp b/tosh-moe/tosh-hostcache.cpp
-index 867173c58..49adb07c4 100644
+index 867173c589..49adb07c4d 100644
 --- a/tosh-moe/tosh-hostcache.cpp
 +++ b/tosh-moe/tosh-hostcache.cpp
 @@ -24,16 +24,23 @@

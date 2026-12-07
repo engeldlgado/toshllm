@@ -1,8 +1,8 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index a41f4948f..a482fef0e 100644
+index f6511d38f..24ab556aa 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -1336,44 +1336,151 @@ private:
+@@ -1370,44 +1370,151 @@ private:
          mtmd_memory_usage mmproj_usage = {{}, -1, false};
          int64_t mmproj_usage_t_us = 0;
          if (has_mmproj) {

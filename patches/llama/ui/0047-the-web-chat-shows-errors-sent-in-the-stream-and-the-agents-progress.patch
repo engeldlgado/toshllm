@@ -1,7 +1,7 @@
-diff --git a/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
-index 7977dfe56..489c3f1ba 100644
---- a/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
-+++ b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
+diff --git a/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
+index e3e3222c5..e41c07e5a 100644
+--- a/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
++++ b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
 @@ -82,16 +82,20 @@
  								{step.summary || step.tool}
  							</span>
@@ -12,7 +12,7 @@ index 7977dfe56..489c3f1ba 100644
  		{/if}
  
 +		{#if tosh.progress}
-+			<p class="animate-pulse text-xs text-muted-foreground">{tosh.progress}…</p>
++			<p class="animate-pulse text-caption text-muted-foreground">{tosh.progress}…</p>
 +		{/if}
 +
  		{#if tosh.sketches?.length}
@@ -23,11 +23,11 @@ index 7977dfe56..489c3f1ba 100644
  			<ToshMap layers={tosh.map.layers} />
  		{:else if tosh.mapRequest}
  			<button
-diff --git a/tools/ui/src/lib/services/chat.service.ts b/tools/ui/src/lib/services/chat.service.ts
-index 62f1e1c1f..79dc9efdd 100644
---- a/tools/ui/src/lib/services/chat.service.ts
-+++ b/tools/ui/src/lib/services/chat.service.ts
-@@ -482,16 +482,18 @@ export class ChatService {
+diff --git a/ui/apps/chat/src/lib/services/chat.service.ts b/ui/apps/chat/src/lib/services/chat.service.ts
+index 3cfa91639..bb941cdbf 100644
+--- a/ui/apps/chat/src/lib/services/chat.service.ts
++++ b/ui/apps/chat/src/lib/services/chat.service.ts
+@@ -522,16 +522,20 @@ export class ChatService {
  		// text of an agent pass that may still end in tool calls: shown, never kept as the answer
  		let drafted = false;
  		let fullReasoningContent = '';
@@ -37,7 +37,9 @@ index 62f1e1c1f..79dc9efdd 100644
  		let finishReason: string | undefined;
  		let streamFinished = false;
 +		// an error the server sends inside the stream, after its 200: the message must say it, not end empty
-+		let streamError: (Error & { contextInfo?: { n_prompt_tokens: number; n_ctx: number } }) | undefined;
++		let streamError:
++			| (Error & { contextInfo?: { n_prompt_tokens: number; n_ctx: number } })
++			| undefined;
  		let modelEmitted = false;
  		let idEmitted = false;
  		let toolCallIndexOffset = 0;
@@ -46,7 +48,7 @@ index 62f1e1c1f..79dc9efdd 100644
  		const finalizeOpenToolCallBatch = () => {
  			if (!hasOpenToolCallBatch) {
  				return;
-@@ -629,18 +631,33 @@ export class ChatService {
+@@ -669,18 +673,35 @@ export class ChatService {
  							if (data === SSE_DONE_MARKER) {
  								streamFinished = true;
  
@@ -58,7 +60,9 @@ index 62f1e1c1f..79dc9efdd 100644
 +								const failure = (parsed as unknown as { error?: ApiErrorResponse['error'] }).error;
 +
 +								if (failure && typeof failure === 'object') {
-+									streamError = new Error(ChatService.toldFailure(failure.message || 'Server error'));
++									streamError = new Error(
++										ChatService.toldFailure(failure.message || 'Server error')
++									);
 +									streamError.name = 'ServerError';
 +
 +									if ('n_prompt_tokens' in failure && 'n_ctx' in failure) {
@@ -80,25 +84,7 @@ index 62f1e1c1f..79dc9efdd 100644
  
  									continue;
  								}
-@@ -667,16 +684,17 @@ export class ChatService {
- 									}
- 								}
- 
- 								const choice = parsed.choices?.[0];
- 
- 								if (choice?.finish_reason) finishReason = choice.finish_reason;
- 
- 								const content = choice?.delta?.content;
-+
- 								const reasoningContent = choice?.delta?.reasoning_content;
- 								const toolCalls = choice?.delta?.tool_calls;
- 								const timings = parsed.timings;
- 								const promptProgress = parsed.prompt_progress;
- 								const chunkModel = ChatService.extractModelName(parsed);
- 
- 								if (chunkModel && !modelEmitted) {
- 									modelEmitted = true;
-@@ -795,16 +813,38 @@ export class ChatService {
+@@ -875,16 +896,38 @@ export class ChatService {
  
  			if (streamFinished) {
  				finalizeOpenToolCallBatch();
@@ -110,7 +96,8 @@ index 62f1e1c1f..79dc9efdd 100644
 +				if (streamError) {
 +					// what arrived before the error stays, said to be incomplete
 +					if (aggregatedContent.trim()) {
-+						const note = '\n\n_The answer stopped with an error before it ended, so it is incomplete._';
++						const note =
++							'\n\n_The answer stopped with an error before it ended, so it is incomplete._';
 +
 +						aggregatedContent += note;
 +
@@ -122,7 +109,6 @@ index 62f1e1c1f..79dc9efdd 100644
 +					return;
 +				}
 +
-+				if (finishReason === 'length' && aggregatedContent && !/incomplet[ae]\._\s*$/.test(aggregatedContent)) {
 +
 +					aggregatedContent += note;
 +
@@ -137,25 +123,7 @@ index 62f1e1c1f..79dc9efdd 100644
  					fullReasoningContent || undefined,
  					lastTimings,
  					finalToolCalls,
-@@ -1669,28 +1709,35 @@ export class ChatService {
- 			| ((timings?: ChatMessageTimings, promptProgress?: ChatMessagePromptProgress) => void)
- 			| undefined
- 	): void {
- 		if (!onTimingsCallback || (!timings && !promptProgress)) return;
- 
- 		onTimingsCallback(timings, promptProgress);
- 	}
- 
-+	/** The engine's own words for a GPU that failed say nothing to the user; an agent's text for it is kept. */
-+	private static toldFailure(message: string): string {
-+		return /^compute error|error state|kIOAccel|failed to process mtmd/i.test(message)
-+			? 'The engine failed on the GPU while processing the request, so it did not finish. Send the message again once the server is back.'
-+			: message;
-+	}
-+
- 	/**
- 	 * Parses error response and creates appropriate error with context information
- 	 * @param response - HTTP response object
+@@ -1771,17 +1814,17 @@ export class ChatService {
  	 * @returns Promise<Error> - Parsed error with context info if available
  	 */
  	private static async parseErrorResponse(
@@ -174,11 +142,35 @@ index 62f1e1c1f..79dc9efdd 100644
  
  			if (errorData.error && 'n_prompt_tokens' in errorData.error && 'n_ctx' in errorData.error) {
  				error.contextInfo = {
-diff --git a/tools/ui/src/lib/stores/chat/index.svelte.ts b/tools/ui/src/lib/stores/chat/index.svelte.ts
-index f16cf6adc..f99eca1a6 100644
---- a/tools/ui/src/lib/stores/chat/index.svelte.ts
-+++ b/tools/ui/src/lib/stores/chat/index.svelte.ts
-@@ -1033,19 +1033,22 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
+@@ -1837,16 +1880,23 @@ export class ChatService {
+ 			if (part.type === ContentPartType.TEXT && part.text) {
+ 				return { ...part, text: stripFromString(part.text) };
+ 			}
+ 
+ 			return part;
+ 		});
+ 	}
+ 
++	/** The engine's own words for a GPU that failed say nothing to the user; an agent's text for it is kept. */
++	private static toldFailure(message: string): string {
++		return /^compute error|error state|kIOAccel|failed to process mtmd/i.test(message)
++			? 'The engine failed on the GPU while processing the request, so it did not finish. Send the message again once the server is back.'
++			: message;
++	}
++
+ 	/**
+ 	 * Resolves once the page can reach the server again: in front and online. A hidden page is
+ 	 * throttled or frozen and an offline one cannot fetch, so a request made then only burns a try.
+ 	 * Resolves at once where there is no document, and when the signal aborts.
+ 	 */
+ 	private static waitUntilReachable(signal?: AbortSignal): Promise<void> {
+ 		const isReachable = () =>
+ 			typeof document === 'undefined' ||
+diff --git a/ui/apps/chat/src/lib/stores/chat/index.svelte.ts b/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
+index 062359f59..b9d8d8d3d 100644
+--- a/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
++++ b/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
+@@ -1081,19 +1081,22 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
  				streamedContent = '';
  				updateStreamingUI();
  
@@ -201,7 +193,7 @@ index f16cf6adc..f99eca1a6 100644
  			}
  
  			conversationsStore.updateMessageAtIndex(
-@@ -1190,20 +1193,23 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
+@@ -1225,20 +1228,25 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
  					if (pending) {
  						void this.sendQueuedMessage(convId, pending);
  					}
@@ -210,6 +202,7 @@ index f16cf6adc..f99eca1a6 100644
  				}
  
  				console.error('Streaming error:', error);
++
 +				if (tosh.progress) {
 +					tosh = { ...tosh, progress: undefined };
  					conversationsStore.updateMessageAtIndex(
@@ -217,6 +210,7 @@ index f16cf6adc..f99eca1a6 100644
  						{ tosh }
  					);
 +				}
++
  				// keep whatever was streamed so far, the message stays in memory and in DB
  				await this.savePartialResponseIfNeeded(convId);
  				cleanupStreamingState();
@@ -225,10 +219,10 @@ index f16cf6adc..f99eca1a6 100644
  				const contextInfo = (
  					error as Error & { contextInfo?: { n_prompt_tokens: number; n_ctx: number } }
  				).contextInfo;
-diff --git a/tools/ui/src/lib/types/tosh.d.ts b/tools/ui/src/lib/types/tosh.d.ts
+diff --git a/ui/apps/chat/src/lib/types/tosh.d.ts b/ui/apps/chat/src/lib/types/tosh.d.ts
 index 30f3ddc58..a9936ef8d 100644
---- a/tools/ui/src/lib/types/tosh.d.ts
-+++ b/tools/ui/src/lib/types/tosh.d.ts
+--- a/ui/apps/chat/src/lib/types/tosh.d.ts
++++ b/ui/apps/chat/src/lib/types/tosh.d.ts
 @@ -49,12 +49,14 @@ export interface ToshChunk {
  	map_request?: ToshMapRequest;
  	map?: { layers: ToshMapLayer[] };

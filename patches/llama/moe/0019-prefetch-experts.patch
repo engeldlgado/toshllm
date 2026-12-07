@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-backend-impl.h b/ggml/src/ggml-backend-impl.h
-index 545880b06..544281998 100644
+index 482d6b33cf..9efcc61e5d 100644
 --- a/ggml/src/ggml-backend-impl.h
 +++ b/ggml/src/ggml-backend-impl.h
-@@ -157,16 +157,22 @@ extern "C" {
+@@ -167,16 +167,22 @@ extern "C" {
          // (optional) event synchronization
          // record an event on this stream
          void (*event_record)(ggml_backend_t backend, ggml_backend_event_t event);
@@ -26,10 +26,10 @@ index 545880b06..544281998 100644
          void * context;
      };
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index d4c02d34f..536f61de0 100644
+index df2fb4fabf..b02ea06f2c 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1167,16 +1167,28 @@ static bool ggml_is_view_op(enum ggml_op op) {
+@@ -1178,16 +1178,28 @@ static bool ggml_is_view_op(enum ggml_op op) {
  #ifndef GGML_SCHED_MAX_SPLIT_INPUTS
  #define GGML_SCHED_MAX_SPLIT_INPUTS 30
  #endif
@@ -58,7 +58,7 @@ index d4c02d34f..536f61de0 100644
      int n_inputs;
      int inputs_capacity;
      // graph view of this split
-@@ -1233,16 +1245,37 @@ struct ggml_backend_sched {
+@@ -1244,16 +1256,37 @@ struct ggml_backend_sched {
      ggml_backend_sched_realloc_callback callback_realloc;
      void * callback_realloc_user_data;
  
@@ -96,7 +96,7 @@ index d4c02d34f..536f61de0 100644
      int graph_size;
      int prev_graph_size;
  
-@@ -2083,22 +2116,189 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
+@@ -2145,22 +2178,188 @@ static bool ggml_backend_sched_alloc_splits(ggml_backend_sched_t sched) {
              GGML_LOG_ERROR("%s: failed to allocate graph\n", __func__);
              return false;
          }
@@ -267,7 +267,6 @@ index d4c02d34f..536f61de0 100644
 +    ggml_backend_t ids_backend;
 +    struct ggml_tensor * ids_tensor = ggml_backend_sched_expert_ids_src(sched, split, node, &ids_backend);
 +
-+    if (ids_tensor != st.prev_ids_tensor) {
 +        st.ids.resize(ggml_nbytes(ids_tensor) / sizeof(int32_t));
 +        ggml_backend_tensor_get_async(ids_backend, ids_tensor, st.ids.data(), 0, ggml_nbytes(ids_tensor));
 +        ggml_backend_synchronize(ids_backend);
@@ -278,26 +277,26 @@ index d4c02d34f..536f61de0 100644
 +        for (int64_t i1 = 0; i1 < ids_tensor->ne[1]; i1++) {
 +            for (int64_t i0 = 0; i0 < ids_tensor->ne[0]; i0++) {
 +                int32_t id = st.ids[i1 * ids_tensor->nb[1]/sizeof(int32_t) + i0 * ids_tensor->nb[0]/sizeof(int32_t)];
- static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input) {
+ // returns true if the copy is reading asynchronously from host memory, to safely write to the memory a synchronization on the split backend is then needed
+ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggml_backend_sched_split * split, struct ggml_tensor * input) {
      const int split_backend_id = split->backend_id;
      ggml_backend_t split_backend = sched->backends[split_backend_id];
      ggml_backend_t input_backend = ggml_backend_sched_get_tensor_backend(sched, input);
      struct ggml_tensor * input_cpy = tensor_copy(input, split_backend_id, sched->cur_copy);
  
      // read before the previous split, wait for the copy only
-     if (split == &sched->splits[sched->prefetch_split]) {
-@@ -2116,23 +2316,32 @@ static void ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
+@@ -2188,23 +2387,32 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
              ggml_backend_event_synchronize(sched->events[split_backend_id][sched->cur_copy]);
          } else {
              ggml_backend_synchronize(split_backend);
          }
          ggml_backend_tensor_copy(input, input_cpy);
-         return;
+         return false;
      }
  
 +    // already uploaded by ggml_backend_sched_prefetch_expert
 +    if (sched->expert_slot != -1 && input_cpy == sched->expert_slot_cpy) {
-+        return;
++        return false;
 +    }
 +
      // wait for the split backend to finish using the input before overwriting it
@@ -308,18 +307,18 @@ index d4c02d34f..536f61de0 100644
      }
  
 +    if (ggml_backend_sched_is_host_weight(input) && ggml_backend_sched_copy_experts_tosh(sched, split, input, input_cpy)) {
-+        return;
++        return false;
 +    }
 +
      if (sched->callback_copy != NULL && ggml_backend_sched_is_host_weight(input) &&
          sched->callback_copy(split_backend, input, input_cpy, &split->graph, sched->callback_copy_user_data)) {
-         return;
+         return false;
      }
  
      // try async copy, but if not possible, we can still use a sync copy without synchronizing the dst backend, since we handle the synchronization here with multiple copies and events
      // TODO: add public function to facilitate this, since applications do not have direct access to the backend interface
      if (!split_backend->iface.cpy_tensor_async || !split_backend->iface.cpy_tensor_async(input_backend, split_backend, input, input_cpy)) {
-@@ -2213,26 +2422,62 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2286,26 +2494,62 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
  
      int prev_backend_id = -1;
  
@@ -376,13 +375,13 @@ index d4c02d34f..536f61de0 100644
 +
          // copy the input tensors to the split backend
          // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
+         bool host_read_pending = false;
          for (int input_id = 0; input_id < split->n_inputs; input_id++) {
              struct ggml_tensor * input = split->inputs[input_id];
              if (!ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
-                 ggml_backend_sched_copy_input(sched, split, input);
+                 host_read_pending |= ggml_backend_sched_copy_input(sched, split, input);
              }
-         }
-@@ -2241,18 +2486,30 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+@@ -2319,18 +2563,30 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
          ggml_backend_sched_prefetch_inputs(sched, split_id);
          for (int input_id = 0; input_id < split->n_inputs; input_id++) {
              struct ggml_tensor * input = split->inputs[input_id];
@@ -413,7 +412,7 @@ index d4c02d34f..536f61de0 100644
              for (int j0 = 0; j0 < split->graph.n_nodes; j0++) {
                  struct ggml_tensor * t = split->graph.nodes[j0];
  
-@@ -2359,16 +2616,27 @@ ggml_backend_sched_t ggml_backend_sched_new(
+@@ -2441,16 +2697,27 @@ ggml_backend_sched_t ggml_backend_sched_new(
                  sched->events[b][c] = ggml_backend_event_new(backends[b]->device);
              }
          }
@@ -441,7 +440,7 @@ index d4c02d34f..536f61de0 100644
  void ggml_backend_sched_share_compute_buffers(ggml_backend_sched_t dst, ggml_backend_sched_t src) {
      GGML_ASSERT(dst && src);
      ggml_gallocr_share_buffers(dst->galloc, src->galloc);
-@@ -2395,16 +2663,27 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2477,16 +2744,27 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
          return;
      }
      for (int b = 0; b < sched->n_backends; b++) {
@@ -469,7 +468,7 @@ index d4c02d34f..536f61de0 100644
      }
      free(sched->splits);
      free(sched->graph_inputs);
-@@ -2505,16 +2784,19 @@ enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sch
+@@ -2587,16 +2865,19 @@ enum ggml_status ggml_backend_sched_graph_compute_async(ggml_backend_sched_t sch
      return ggml_backend_sched_compute_splits(sched);
  }
  

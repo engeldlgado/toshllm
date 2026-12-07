@@ -1,5 +1,5 @@
 diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
-index 161698ba8..28cbb2068 100644
+index 2b523047b..045d95ffb 100644
 --- a/common/CMakeLists.txt
 +++ b/common/CMakeLists.txt
 @@ -73,16 +73,18 @@ add_library(${TARGET}
@@ -22,10 +22,10 @@ index 161698ba8..28cbb2068 100644
      hf-cache.cpp
      hf-cache.h
 diff --git a/common/common.h b/common/common.h
-index d6c80beb7..e72d4a035 100644
+index ccc97355f..e5d4b4454 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -601,16 +601,17 @@ struct common_params {
+@@ -609,16 +609,17 @@ struct common_params {
      bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
      bool verbose_prompt    = false; // print prompt tokens before generation
      bool display_prompt    = true;  // print prompt before generation
@@ -1421,10 +1421,10 @@ index 000000000..324e4b72e
 +    return 0;
 +}
 diff --git a/include/llama.h b/include/llama.h
-index d69dd80de..c7d0c5c3e 100644
+index 8405786e6..1dbf93b2b 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -1718,26 +1718,118 @@ extern "C" {
+@@ -1757,26 +1757,118 @@ extern "C" {
  
          llama_opt_param_filter param_filter; // callback for determining which tensors contain trainable parameters
          void * param_filter_ud;              // userdata for determining which tensors contain trainable parameters
@@ -1566,7 +1566,7 @@ index ab702d119..fb1287167 100644
      llama-kv-cache.cpp
      llama-kv-cache-iswa.cpp
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index a142dc106..df7b6316a 100644
+index adf18340e..1406b643f 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -8,16 +8,18 @@ static inline size_t tosh_dmoe_private_bytes(void) { return 0; }
@@ -1588,28 +1588,29 @@ index a142dc106..df7b6316a 100644
  #include "llama.h"
  
  #include <algorithm>
-@@ -3073,17 +3075,19 @@ uint32_t llama_context::graph_max_nodes() const {
-         model.arch == LLM_ARCH_MINIMAX_M3 ||
-         model.arch == LLM_ARCH_HY_V4) {
-         res = std::max<uint32_t>(1024u, 32u * model.n_tensors());
-     } else if (model.arch == LLM_ARCH_DFLASH && model.hparams.dflash_selector_rank > 0) {
-         // DFlash2's convolutions and selector are shape work rather than matmuls,
-         // so they cost ~8.6 nodes per tensor against ~5.9 for a plain DFlash draft
-         res = std::max<uint32_t>(1024u, 12u*model.n_tensors());
-     } else {
--        res = std::max<uint32_t>(1024u, 8u*model.n_tensors());
-+        // the backward pass and the optimizer step add several nodes per tensor of the forward graph
-+        res = cparams.training ? std::max<uint32_t>(2048u, 32u*model.n_tensors())
-+                               : std::max<uint32_t>(1024u, 8u*model.n_tensors());
-         for (const auto & lora : model.loras) {
-             res += lora->get_n_nodes();
-         }
+@@ -3112,17 +3114,20 @@ void llama_context::output_reorder() {
+     embd_batch_idxs.clear();
+ }
+ 
+ //
+ // graph
+ //
+ 
+ uint32_t llama_context::graph_max_nodes() const {
+-    uint32_t res = std::max<uint32_t>(1024u, model.graph_nodes_per_tensor()*model.n_tensors());
++    // the backward pass and the optimizer step add several nodes per tensor of the forward graph
++    const uint32_t per_tensor = cparams.training ? std::max<uint32_t>(32u, model.graph_nodes_per_tensor())
++                                                 : model.graph_nodes_per_tensor();
++    uint32_t res = std::max<uint32_t>(cparams.training ? 2048u : 1024u, per_tensor*model.n_tensors());
+     for (const auto & lora : model.loras) {
+         res += lora->get_n_nodes();
      }
  
-     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
-     for (const auto & [seq_id, sampler] : sampling.samplers) {
-         res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
-@@ -4418,43 +4422,65 @@ static void llama_set_param(struct ggml_tensor * tensor, llama_opt_param_filter
+     // the MoE cache adds a lookup to each MoE layer, and a second expert path with a CPU share (up to ~16 tensors per layer),
+     // which the per-tensor estimates above do not cover for models with few tensors per layer
+     if (cparams.moe_cache_size > 0) {
+         res += 32u*model.hparams.n_layer_all;
+@@ -4495,43 +4500,65 @@ static void llama_set_param(struct ggml_tensor * tensor, llama_opt_param_filter
      if (strcmp(tensor->name, "rope_freqs.weight") == 0) {
          return; // FIXME
      }
@@ -1679,7 +1680,7 @@ index a142dc106..df7b6316a 100644
    //llama_set_param(model->tok_embd,        param_filter, param_filter_ud); // FIXME
      llama_set_param(model->type_embd,       param_filter, param_filter_ud);
      llama_set_param(model->pos_embd,        param_filter, param_filter_ud);
-@@ -4467,84 +4493,156 @@ void llama_context::opt_init(struct llama_model * model, struct llama_opt_params
+@@ -4544,83 +4571,155 @@ void llama_context::opt_init(struct llama_model * model, struct llama_opt_params
      llama_set_param(model->output_norm_enc, param_filter, param_filter_ud);
      llama_set_param(model->cls,             param_filter, param_filter_ud);
      llama_set_param(model->cls_b,           param_filter, param_filter_ud);
@@ -1729,7 +1730,7 @@ index a142dc106..df7b6316a 100644
          const std::vector<llama_token> & tokens,
          const std::vector<llama_token> & labels_sparse,
 +        const std::vector<int32_t>     & masks_sparse,
-         llama_batch                    & batch,
+         llama_batch_ext                & batch,
          ggml_opt_epoch_callback          callback,
          bool                             train,
          int64_t                          idata_in_loop,
@@ -1743,8 +1744,6 @@ index a142dc106..df7b6316a 100644
      memory->clear(true);
  
      for (uint32_t pos_ctx = 0; pos_ctx < n_ctx; pos_ctx += n_batch) {
--        batch.n_tokens = n_batch;
--        for (uint32_t pos_batch = 0; pos_batch < n_batch; ++pos_batch) {
 +        // Check for early exit request before processing context batch
 +        if (training_should_stop.load(std::memory_order_acquire)) {
 +            return;
@@ -1765,35 +1764,35 @@ index a142dc106..df7b6316a 100644
 +            }
 +            n_tok = std::min(n_batch, std::max<uint32_t>(64, GGML_PAD(last, 64)));
 +        }
-+        batch.n_tokens = n_tok;
+         batch.clear();
+-        for (uint32_t pos_batch = 0; pos_batch < n_batch; ++pos_batch) {
 +        for (uint32_t pos_batch = 0; pos_batch < n_tok; ++pos_batch) {
-             batch.token   [pos_batch]    = tokens[pos_ctx + pos_batch];
-             batch.pos     [pos_batch]    = pos_ctx + pos_batch;
-             batch.n_seq_id[pos_batch]    = 1;
-             batch.seq_id  [pos_batch][0] = 0;
--            batch.logits  [pos_batch]    = true;
-+            batch.logits  [pos_batch]    = !only_masked || masks_sparse[pos_ctx + pos_batch] == 1;
+             const int32_t   idx = batch.add_token(0);
+             const llama_pos pos = pos_ctx + pos_batch;
+             if (idx < 0 || !batch.set_token_id(idx, tokens[pos_ctx + pos_batch])) {
+                 LLAMA_LOG_ERROR("%s: failed to initialize batch\n", __func__);
+                 return;
+             }
+             batch.set_token_pos(idx, &pos);
+-            batch.set_output(idx, true);
++            batch.set_output(idx, !only_masked || masks_sparse[pos_ctx + pos_batch] == 1);
 +        }
 +        if (only_masked) {
 +            for (uint32_t u0 = 0; u0 < n_tok; u0 += n_ubatch) {
 +                bool any = false;
 +                for (uint32_t i = u0; i < std::min(n_tok, u0 + n_ubatch); ++i) {
-+                    any = any || batch.logits[i];
++                    any = any || batch.tokens[i].output;
 +                }
 +                if (!any) {
-+                    batch.logits[std::min(n_tok, u0 + n_ubatch) - 1] = true;
++                    batch.set_output(std::min(n_tok, u0 + n_ubatch) - 1, true);
 +                }
 +            }
          }
  
-         // TODO: use llama_batch_ext here
-         {
-             llama_batch_compat compat(this, batch);
--            if (!balloc->init(*compat.batch_ext, model.vocab, true)) {
-+            if (!balloc->init(*compat.batch_ext, model.vocab, !only_masked)) {
-                 LLAMA_LOG_ERROR("%s: failed to initialize batch\n", __func__);
-                 return;
-             }
+-        if (!balloc->init(batch, model.vocab, true)) {
++        if (!balloc->init(batch, model.vocab, !only_masked)) {
+             LLAMA_LOG_ERROR("%s: failed to initialize batch\n", __func__);
+             return;
          }
  
          const uint32_t n_tokens_all = balloc->get_n_tokens();
@@ -1805,7 +1804,7 @@ index a142dc106..df7b6316a 100644
 -        uint32_t n_outputs_all = n_tokens_all;
 +        uint32_t n_outputs_all = 0;
 +        for (uint32_t i = 0; i < n_tok; ++i) {
-+            n_outputs_all += batch.logits[i] != 0;
++            n_outputs_all += batch.tokens[i].output;
 +        }
  
          auto mctx = memory->init_batch(*balloc, cparams.n_ubatch, true);
@@ -1842,7 +1841,7 @@ index a142dc106..df7b6316a 100644
  
              auto * res = get_gf_res_prev();
  
-@@ -4565,88 +4663,215 @@ void llama_context::opt_epoch_iter(
+@@ -4641,84 +4740,211 @@ void llama_context::opt_epoch_iter(
                      /*.mem_buffer =*/ nullptr,
                      /*.no_alloc   =*/ true,
                  };
@@ -1944,7 +1943,7 @@ index a142dc106..df7b6316a 100644
  
      const uint32_t ubatch_per_ctx = n_ctx / n_ubatch;
  
-     struct llama_batch batch = llama_batch_init(n_batch, 0, 1);
+     llama_batch_ext batch(this);
      std::vector<llama_token>        tokens(n_ctx);
      std::vector<llama_token> labels_sparse(n_ctx);
 +    std::vector<int32_t>      masks_sparse(n_ctx);
@@ -2006,11 +2005,9 @@ index a142dc106..df7b6316a 100644
 +        if (training_should_stop.load(std::memory_order_acquire)) {
 +            break;
 +        }
-     }
- 
-     llama_batch_free(batch);
- }
- 
++    }
++}
++
 +int64_t llama_context::opt_get_iter() {
 +    if (!opt_ctx) {
 +        return 0;  // Return 0 if optimizer not initialized
@@ -2028,7 +2025,7 @@ index a142dc106..df7b6316a 100644
 +bool llama_context::opt_load_state(const char* filename) {
 +    if (!opt_ctx) {
 +        return false;
-+    }
+     }
 +    return ggml_opt_load_state(opt_ctx, filename);
 +}
 +
@@ -2062,17 +2059,15 @@ index a142dc106..df7b6316a 100644
 +
 +void llama_context::opt_reset_stop() {
 +    training_should_stop.store(false, std::memory_order_release);
-+}
-+
+ }
+ 
  //
  // interface implementation
  //
  
  llama_context_params llama_context_default_params() {
      llama_context_params result = {
-         /*.n_ctx                       =*/ 512,
-         /*.n_batch                     =*/ 2048,
-@@ -5385,16 +5610,32 @@ void llama_perf_context_reset(llama_context * ctx) {
+@@ -5465,16 +5691,32 @@ void llama_perf_context_reset(llama_context * ctx) {
  //
  
  bool llama_opt_param_filter_all(const struct ggml_tensor * tensor, void * userdata) {
@@ -2105,7 +2100,7 @@ index a142dc106..df7b6316a 100644
          struct llama_context    * ctx,
          ggml_opt_dataset_t        dataset,
          ggml_opt_result_t         result_train,
-@@ -5403,17 +5644,61 @@ void llama_opt_epoch(
+@@ -5483,17 +5725,61 @@ void llama_opt_epoch(
          ggml_opt_epoch_callback   callback_train,
          ggml_opt_epoch_callback   callback_eval) {
      ctx->opt_epoch(
@@ -2169,7 +2164,7 @@ index a142dc106..df7b6316a 100644
      }
      return -1;
 diff --git a/src/llama-context.h b/src/llama-context.h
-index c09b27baa..9f3b5d487 100644
+index c699babd3..b3876bda3 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -8,16 +8,17 @@
@@ -2190,7 +2185,7 @@ index c09b27baa..9f3b5d487 100644
  class llama_moe_cache;
  
  class llama_io_read_i;
-@@ -221,23 +222,41 @@ struct llama_context {
+@@ -222,23 +223,41 @@ struct llama_context {
  
      // TODO: more flexible combinations of logical/physical batch size and context size
      void opt_epoch(
@@ -2225,7 +2220,7 @@ index c09b27baa..9f3b5d487 100644
              const std::vector<llama_token> & tokens,
              const std::vector<llama_token> & labels_sparse,
 +            const std::vector<int32_t>     & masks_sparse,
-             llama_batch                    & batch,
+             llama_batch_ext                & batch,
              ggml_opt_epoch_callback          callback,
              bool                             train,
              int64_t                          idata_in_loop,
@@ -2233,7 +2228,7 @@ index c09b27baa..9f3b5d487 100644
              int64_t                          t_loop_start);
  
  private:
-@@ -431,16 +450,26 @@ private:
+@@ -438,16 +457,26 @@ private:
      int32_t n_reallocs_same = 0;
      int32_t n_reallocs_diff = 0;
  
@@ -2261,10 +2256,10 @@ index c09b27baa..9f3b5d487 100644
  
      std::vector<std::pair<ggml_backend_t, ggml_backend_set_n_threads_t>> set_n_threads_fns;
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 9a2e4e54e..70a3c1f1b 100644
+index d82ae56f4..5a5bbb09b 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -1205,25 +1205,30 @@ void llm_graph_input_attn_cross::set_input(const llama_ubatch * ubatch) {
+@@ -1309,25 +1309,30 @@ void llm_graph_input_attn_cross::set_input(const llama_ubatch * ubatch) {
      if (cross_attn_mask.raw->type == GGML_TYPE_F16) {
          fill_mask((ggml_fp16_t *) cross_attn_mask.raw->data);
      } else {
@@ -2299,10 +2294,10 @@ index 9a2e4e54e..70a3c1f1b 100644
          }
      }
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index fa8947ee8..7291a93af 100644
+index beff35dd2..ded3d0caf 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
-@@ -1348,17 +1348,17 @@ uint32_t llama_kv_cache::get_stream(llama_seq_id seq_id) const {
+@@ -1352,17 +1352,17 @@ uint32_t llama_kv_cache::get_stream(llama_seq_id seq_id) const {
      return seq_to_stream[seq_id];
  }
  
@@ -2322,7 +2317,7 @@ index fa8947ee8..7291a93af 100644
  
      return result;
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index a81cd8498..136a0ed16 100644
+index acff46e19..3a2ab9eb9 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -189,16 +189,17 @@ public:
@@ -2343,7 +2338,7 @@ index a81cd8498..136a0ed16 100644
  
      // padded length of the longest cell list of the slices; 0 if kv_rows are not used (multiple streams)
      uint32_t get_n_kv_rows(const llama_ubatch & ubatch) const;
-@@ -283,16 +284,19 @@ private:
+@@ -293,16 +294,19 @@ private:
          ggml_tensor * v_rot = nullptr;
      };
  

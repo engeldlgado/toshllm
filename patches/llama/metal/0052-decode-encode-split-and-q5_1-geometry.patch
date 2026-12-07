@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index 4f0495055..764f8fa50 100644
+index f6c706c96..ccf5be6ca 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -315,16 +315,29 @@ struct ggml_metal {
@@ -164,12 +164,12 @@ index 4f0495055..764f8fa50 100644
  
          const bool use_capture = ctx->capture_compute == 0;
          if (use_capture) {
-@@ -4126,22 +4199,25 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -4171,22 +4244,25 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+                 i0 = i1;
+             }
  
-         // short-hand
-         id<MTLCommandQueue> queue = ctx->queue;
- 
-         const uint64_t cbp_tc = cbp != NULL ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+             return GGML_STATUS_SUCCESS;
+         }
  
          // the main thread commits the first few commands immediately
          // cmd_buf[n_cb]
@@ -190,7 +190,7 @@ index 4f0495055..764f8fa50 100644
                      }
                      atomic_fetch_add(&g_tr_merge_reuse, 1);
                  }
-@@ -4158,17 +4234,22 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -4203,17 +4279,22 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
              }
              ctx->cmd_bufs[n_cb].obj = cmd_buf;
  
@@ -214,10 +214,10 @@ index 4f0495055..764f8fa50 100644
          // created, dispatched and committed empty. Tensor split hits this on every subgraph.
          const bool encoded_by_main = ctx->n_nodes_1 == 0 && !use_capture;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 98cbc2def..feea87f32 100644
+index 329eb290a..8bf84b3f0 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1647,16 +1647,22 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1692,16 +1692,22 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
          case GGML_TYPE_Q5_1:
              {
                  // eight rows per thread measured worse on 64 lanes for this type, so the

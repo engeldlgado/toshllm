@@ -1,15 +1,15 @@
 diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
-index 97042f7..1e3e510 100644
+index 4d2d81c3e..a9f74a834 100644
 --- a/common/tosh-plan.cpp
 +++ b/common/tosh-plan.cpp
-@@ -52,16 +52,17 @@ struct moe_info {
-     bool   moe       = false;
-     int    n_layer   = 0;
+@@ -54,16 +54,17 @@ struct moe_info {
      int    n_moe     = 0;       // layers with an expert bank
      int    n_expert  = 0;
      int    n_used    = 0;
      int    n_ctx_train = 0;
      double bank_mib  = 0;       // every expert weight
+     double nextn_bank_mib = 0;  // the part of it in the MTP blocks, which load only with the head
+     int    nextn_moe = 0;
      double max_tensor_mib = 0;  // one layer's largest expert tensor: a prefill slot
 +    double max_fused_gate_up_mib = 0; // combined gate+up size when wave64 fuses them at load
      double embd_mib  = 0;       // token embeddings, kept in host memory
@@ -20,7 +20,7 @@ index 97042f7..1e3e510 100644
      // sliding-window cache of one sequence per cache element size: what a context checkpoint holds
      double swa_elems = 0;
      int    n_swa     = 0;
-@@ -93,16 +94,28 @@ struct probe {
+@@ -95,16 +96,28 @@ struct probe {
      double host_model = 0, host_other = 0;
  };
  
@@ -49,7 +49,7 @@ index 97042f7..1e3e510 100644
      if (g == nullptr) {
          mi.error = "cannot read the model file";
          return mi;
-@@ -164,16 +177,29 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
+@@ -167,16 +180,29 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
          for (int i = 1; i < mi.n_split; ++i) {
              llama_split_path(shard, sizeof(shard), prefix, i, mi.n_split);
              paths.push_back(shard);
@@ -79,7 +79,7 @@ index 97042f7..1e3e510 100644
          }
          for (int64_t i = 0; i < gguf_get_n_tensors(gs); ++i) {
              const std::string name = gguf_get_tensor_name(gs, i);
-@@ -189,21 +215,50 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
+@@ -192,20 +218,50 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
              }
              std::smatch m;
              if (!std::regex_match(name, m, bank)) {
@@ -88,7 +88,6 @@ index 97042f7..1e3e510 100644
              mi.bank_mib += mib;
              mi.max_tensor_mib = std::max(mi.max_tensor_mib, mib);
              const int il = std::stoi(m[1]);
--            if (il >= 0 && il < (int) layer_mib.size()) layer_mib[il] += mib;
 +            if (il >= 0 && il < (int) layer_mib.size()) {
 +                layer_mib[il] += mib;
 +                if (check_gate_up) {
@@ -123,15 +122,15 @@ index 97042f7..1e3e510 100644
 +            mi.max_fused_gate_up_mib = std::max(mi.max_fused_gate_up_mib, p.gate_mib + p.up_mib);
 +        }
 +    }
+     for (int il = std::max(0, n_trunk); il < (int) layer_mib.size(); ++il) {
+         if (layer_mib[il] <= 0) continue;
+         mi.nextn_bank_mib += layer_mib[il];
+         mi.nextn_moe++;
+     }
      std::vector<double> sizes;
      for (double l : layer_mib) {
          if (l <= 0) continue;
-         mi.n_moe++;
-         if (std::none_of(sizes.begin(), sizes.end(), [&](double s) { return std::fabs(s - l) < 1e-6; })) sizes.push_back(l);
-     }
-     for (double s : sizes) mi.warm_floor_mib += s;
-     mi.moe = mi.error.empty() && mi.n_expert > 0 && mi.n_used > 0 && mi.n_moe > 0;
-@@ -770,17 +825,29 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -786,16 +842,29 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
                                                  bounded_warm, mi.warm_floor_mib);
                  }
                  bounded_warm = 0;
@@ -140,7 +139,6 @@ index 97042f7..1e3e510 100644
          p.mlock = "required";
      }
  
--    const double slots    = 3.0*mi.max_tensor_mib;   // prefill uploads
 +    // Wave64 Metal fuses separate gate/up expert tensors into one bank unless disabled,
 +    // so the 3 prefill upload slots (matching llama_tosh_dmoe_budget's 3 * bank_max heuristic)
 +    // see the combined tensor size at runtime when load_mode avoids mmap on CPU.
@@ -162,25 +160,15 @@ index 97042f7..1e3e510 100644
      auto host_limit = [&](const std::string & why) -> const char * {
          return why.find("STATIC_LIMIT") != std::string::npos || why.find("reserve >") != std::string::npos ? "STATIC_RAM_LIMIT" :
                 why.find("WIRE_LIMIT") != std::string::npos || why.find("NOT_LOCKABLE") != std::string::npos ||
-@@ -835,25 +902,25 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
-         }
-         // legacy: the fewest layers of experts on the host that leave the reserve
-         for (auto & [kv, pr] : full) {
-             tosh_plan_candidate c;
-             c.name = std::string("legacy+") + kv_name(kv); c.mode = "legacy_offload"; c.kv = kv; c.ubatch = ub_full;
-             const double per_layer = mi.bank_mib/std::max(1, mi.n_moe);
+@@ -854,16 +923,17 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
              const double full_priv = pr.model + pr.context + pr.compute;
-             for (int n = 1; n <= mi.n_layer && pr.ok; ++n) {
--                const double priv = full_priv - n*per_layer + slots;
-+                const double priv = full_priv - n*per_layer + legacy_slots;
-                 if (p.vram_free_mib - priv >= R) {
-                     c.ncmoe = n; c.private_mib = priv; c.free_mib = p.vram_free_mib - priv; c.valid = true;
-                     break;
+                     if (p.vram_free_mib - priv >= R) {
+                         c.ncmoe = n; c.private_mib = priv; c.free_mib = p.vram_free_mib - priv; c.valid = true;
+                         break;
+                     }
                  }
-             }
              c.kv_mib = pr.context; c.compute_mib = pr.compute;
              const double host_legacy = mi.bank_mib*c.ncmoe/std::max(1, mi.n_moe) + p.host_weights_mib + 1024.0;
--            c.need_vram_mib = (c.valid ? c.private_mib : full_priv - mi.bank_mib + slots) + R;
 +            c.need_vram_mib = (c.valid ? c.private_mib : full_priv - mi.bank_mib + legacy_slots) + R;
              c.need_host_mib = c.valid ? host_legacy : mi.bank_mib + p.host_weights_mib + 1024.0;
              const bool host_ok = runtime ? p.host_pressure != "CRITICAL" && host_legacy <= p.effective_mib :

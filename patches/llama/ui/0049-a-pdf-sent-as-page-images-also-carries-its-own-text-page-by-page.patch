@@ -1,8 +1,8 @@
-diff --git a/tools/ui/src/lib/services/chat.service.ts b/tools/ui/src/lib/services/chat.service.ts
-index 79dc9efdd..e2b3e493b 100644
---- a/tools/ui/src/lib/services/chat.service.ts
-+++ b/tools/ui/src/lib/services/chat.service.ts
-@@ -275,16 +275,22 @@ export class ChatService {
+diff --git a/ui/apps/chat/src/lib/services/chat.service.ts b/ui/apps/chat/src/lib/services/chat.service.ts
+index bb941cdbf..b39d0019f 100644
+--- a/ui/apps/chat/src/lib/services/chat.service.ts
++++ b/ui/apps/chat/src/lib/services/chat.service.ts
+@@ -313,16 +313,27 @@ export class ChatService {
  		for (const pdfFile of pdfFiles) {
  			if (pdfFile.processedAsImages && pdfFile.images) {
  				for (let i = 0; i < pdfFile.images.length; i++) {
@@ -11,9 +11,14 @@ index 79dc9efdd..e2b3e493b 100644
  						type: ContentPartType.IMAGE_URL
  					});
  				}
++
 +				if (pdfFile.textLayer) {
 +					contentParts.push({
-+						text: formatAttachmentText(AttachmentLabel.PDF_FILE, `${pdfFile.name} (text layer)`, pdfFile.textLayer),
++						text: formatAttachmentText(
++							AttachmentLabel.PDF_FILE,
++							`${pdfFile.name} (text layer)`,
++							pdfFile.textLayer
++						),
 +						type: ContentPartType.TEXT
 +					});
 +				}
@@ -25,11 +30,11 @@ index 79dc9efdd..e2b3e493b 100644
  			}
  		}
  
-diff --git a/tools/ui/src/lib/types/database.d.ts b/tools/ui/src/lib/types/database.d.ts
-index 9235dca5a..47756514d 100644
---- a/tools/ui/src/lib/types/database.d.ts
-+++ b/tools/ui/src/lib/types/database.d.ts
-@@ -70,16 +70,18 @@ export interface DatabaseMessageExtraLegacyContext {
+diff --git a/ui/apps/chat/src/lib/types/database.d.ts b/ui/apps/chat/src/lib/types/database.d.ts
+index d2acabcc2..636f1b361 100644
+--- a/ui/apps/chat/src/lib/types/database.d.ts
++++ b/ui/apps/chat/src/lib/types/database.d.ts
+@@ -79,16 +79,18 @@ export interface DatabaseMessageExtraLegacyContext {
  export interface DatabaseMessageExtraPdfFile {
  	type: AttachmentType.PDF;
  	base64Data: string;
@@ -48,22 +53,27 @@ index 9235dca5a..47756514d 100644
  	size?: number;
  	content: string;
  }
-diff --git a/tools/ui/src/lib/utils/convert-files-to-extra.ts b/tools/ui/src/lib/utils/convert-files-to-extra.ts
-index f9624e0d8..77087f60c 100644
---- a/tools/ui/src/lib/utils/convert-files-to-extra.ts
-+++ b/tools/ui/src/lib/utils/convert-files-to-extra.ts
-@@ -1,9 +1,9 @@
--import { convertPDFToImage, convertPDFToText } from './pdf-processing';
-+import { convertPDFToImage, convertPDFToText, convertPDFToTextLayer } from './pdf-processing';
- import { isSvgMimeType, svgBase64UrlToPngDataURL } from './svg-to-png';
+diff --git a/ui/apps/chat/src/lib/utils/convert-files-to-extra.ts b/ui/apps/chat/src/lib/utils/convert-files-to-extra.ts
+index a72a2ddf0..5189c301c 100644
+--- a/ui/apps/chat/src/lib/utils/convert-files-to-extra.ts
++++ b/ui/apps/chat/src/lib/utils/convert-files-to-extra.ts
+@@ -1,13 +1,14 @@
+ import { clampPdfDpi } from './pdf-dpi';
+-import { convertPdfToImage, convertPdfToText } from './pdf-processing';
++import { convertPdfToImage, convertPdfToText, convertPDFToTextLayer } from './pdf-processing';
+ import { imageBase64UrlToPngDataUrl, isSvgMimeType, isWebpMimeType } from './image-to-png';
  import { isLikelyTextFile, readFileAsText } from './text-files';
- import { isWebpMimeType, webpBase64UrlToPngDataURL } from './webp-to-png';
- import { SETTINGS_KEYS } from '$lib/constants';
- import { AttachmentType, FileTypeCategory, SpecialFileType } from '$lib/enums';
- import { modelsStore } from '$lib/stores/models/index.svelte';
- import { serverStore } from '$lib/stores/server.svelte';
- import { settingsStore } from '$lib/stores/settings/index.svelte';
-@@ -152,23 +152,27 @@ export async function parseFilesToMessageExtras(
+ import { AttachmentType, FileTypeCategory, SpecialFileType } from '#lib/enums/index.ts';
++import { serverStore } from '#lib/stores/llama-server.svelte.ts';
+ import { modelsStore } from '#lib/stores/models/index.svelte.ts';
+ import { settingsStore } from '#lib/stores/settings/index.svelte.ts';
+ import { voiceTranscriptsStore } from '#lib/stores/voice-transcripts.svelte.ts';
+ import type {
+ 	ChatUploadedFile,
+ 	DatabaseMessageExtra,
+ 	FileProcessingResult
+ } from '#lib/types/index.ts';
+@@ -145,23 +146,27 @@ export async function parseFilesToMessageExtras(
  						// Show success toast for PDF image processing
  						toast.success(
  							`PDF "${file.name}" processed as ${images.length} images for vision model.`,
@@ -91,11 +101,11 @@ index f9624e0d8..77087f60c 100644
  							imageError
  						);
  
-diff --git a/tools/ui/src/lib/utils/pdf-processing.ts b/tools/ui/src/lib/utils/pdf-processing.ts
-index de1407708..49dede874 100644
---- a/tools/ui/src/lib/utils/pdf-processing.ts
-+++ b/tools/ui/src/lib/utils/pdf-processing.ts
-@@ -42,16 +42,52 @@ async function getFileAsBuffer(file: File): Promise<ArrayBuffer> {
+diff --git a/ui/apps/chat/src/lib/utils/pdf-processing.ts b/ui/apps/chat/src/lib/utils/pdf-processing.ts
+index f6f772f3c..2c9f0f64c 100644
+--- a/ui/apps/chat/src/lib/utils/pdf-processing.ts
++++ b/ui/apps/chat/src/lib/utils/pdf-processing.ts
+@@ -44,16 +44,54 @@ async function getFileAsBuffer(file: File): Promise<ArrayBuffer> {
  		};
  		reader.onerror = () => {
  			reject(new Error('Failed to read file.'));
@@ -116,15 +126,17 @@ index de1407708..49dede874 100644
 +	}
 +
 +	try {
-+		const buffer = await getFileAsBuffer(file);
++		const [pdfjs, buffer] = await Promise.all([loadPdfjs(), getFileAsBuffer(file)]);
 +		const pdf = await pdfjs.getDocument({ data: buffer }).promise;
 +		const pages: string[] = [];
 +
 +		for (let i = 1; i <= pdf.numPages; i++) {
 +			const page = await pdf.getPage(i);
 +			const content = await page.getTextContent();
-+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
-+			const text = content.items.map((item: any) => (item.str ?? '') + (item.hasEOL ? '\n' : ' ')).join('');
++			const text = content.items
++				.map((item) => ('str' in item ? item.str + (item.hasEOL ? '\n' : ' ') : ''))
++				.join('');
++
 +			pages.push(text.replace(/[ \t]+\n/g, '\n').trim());
 +		}
 +
@@ -145,19 +157,20 @@ index de1407708..49dede874 100644
   * @param file - The PDF file to process
   * @returns Promise resolving to the extracted text content
   */
- export async function convertPDFToText(file: File): Promise<string> {
+ export async function convertPdfToText(file: File): Promise<string> {
  	if (!browser) {
  		throw new Error('PDF processing is only available in the browser');
-diff --git a/tools/ui/tests/unit/pdf-text-layer.test.ts b/tools/ui/tests/unit/pdf-text-layer.test.ts
+diff --git a/ui/apps/chat/tests/unit/pdf-text-layer.test.ts b/ui/apps/chat/tests/unit/pdf-text-layer.test.ts
 new file mode 100644
-index 000000000..ced773268
+index 000000000..f0cdda5bd
 --- /dev/null
-+++ b/tools/ui/tests/unit/pdf-text-layer.test.ts
-@@ -0,0 +1,55 @@
++++ b/ui/apps/chat/tests/unit/pdf-text-layer.test.ts
+@@ -0,0 +1,60 @@
 +import { beforeAll, describe, expect, it } from 'vitest';
 +
 +beforeAll(() => {
 +	const store = new Map<string, string>();
++
 +	(globalThis as unknown as { localStorage: Storage }).localStorage = {
 +		clear: () => store.clear(),
 +		getItem: (k) => (store.has(k) ? store.get(k)! : null),
@@ -174,8 +187,8 @@ index 000000000..ced773268
 +	};
 +});
 +
-+import { AttachmentType } from '$lib/enums';
-+import { ChatService } from '$lib/services/chat.service';
++import { AttachmentType } from '#lib/enums/index.ts';
++import { ChatService } from '#lib/services/chat.service.ts';
 +
 +const pdf = (textLayer?: string) => ({
 +	base64Data: '',
@@ -190,22 +203,26 @@ index 000000000..ced773268
 +describe('a PDF sent as page images', () => {
 +	it('carries its own text beside the images', async () => {
 +		const layer = '[Page 1]\nThence North 10°00\'00" East 100.00 feet\n[End of text layer]';
-+		const message = { content: 'Compute it', role: 'user', extra: [pdf(layer)] };
++		const message = { content: 'Compute it', extra: [pdf(layer)], role: 'user' };
 +		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 +		const data = await ChatService.convertDbMessageToApiChatMessageData(message as any);
 +		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 +		const parts = data.content as any[];
++
 +		expect(parts.filter((p) => p.type === 'image_url')).toHaveLength(1);
 +		const text = parts.find((p) => p.type === 'text' && p.text.includes('(text layer)'));
++
 +		expect(text.text).toContain('--- PDF File: deed.pdf (text layer) ---\n[Page 1]');
 +		expect(text.text.endsWith('[End of text layer]')).toBe(true);
 +	});
 +
 +	it('sends the images alone when the PDF has no text layer', async () => {
-+		const message = { content: 'Compute it', role: 'user', extra: [pdf()] };
++		const message = { content: 'Compute it', extra: [pdf()], role: 'user' };
 +		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 +		const data = await ChatService.convertDbMessageToApiChatMessageData(message as any);
 +		// eslint-disable-next-line @typescript-eslint/no-explicit-any
-+		expect((data.content as any[]).some((p) => p.type === 'text' && p.text.includes('(text layer)'))).toBe(false);
++		const parts = data.content as any[];
++
++		expect(parts.some((p) => p.type === 'text' && p.text.includes('(text layer)'))).toBe(false);
 +	});
 +});

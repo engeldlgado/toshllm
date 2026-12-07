@@ -1,5 +1,5 @@
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 64f7a6d88..6137cdf86 100644
+index c22ee834e..e8eb436ff 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
 @@ -287,16 +287,17 @@ extern "C" {
@@ -15,16 +15,16 @@ index 64f7a6d88..6137cdf86 100644
      };
  
      // model file types
+     // [DEPRECATED] will be removed in v2 [TAG_GGML_VERSION_MAJOR_UPDATE]
      enum ggml_ftype {
          GGML_FTYPE_UNKNOWN        = -1,
          GGML_FTYPE_ALL_F32        = 0,
          GGML_FTYPE_MOSTLY_F16     = 1,  // except 1d tensors
-         GGML_FTYPE_MOSTLY_Q4_0    = 2,  // except 1d tensors
-@@ -440,16 +441,22 @@ extern "C" {
-         GGML_OP_OPT_STEP_SGD,
+@@ -445,16 +446,21 @@ extern "C" {
  
-         GGML_OP_GLU,
+         GGML_OP_SLEEP,
  
+         GGML_OP_SIGMOID_BACK,
          GGML_OP_TOSH_DMOE_PUBLISH,
          GGML_OP_TOSH_DMOE_JOIN,
          GGML_OP_TOSH_DMOE_OBSERVE,
@@ -34,7 +34,7 @@ index 64f7a6d88..6137cdf86 100644
 +        GGML_OP_CROSS_ENTROPY_ROWS_BACK,
 +        GGML_OP_FLASH_ATTN_EXT_BACK,
 +        GGML_OP_GATED_DELTA_NET_BACK,
-+
+ 
          GGML_OP_COUNT,
      };
  
@@ -42,8 +42,7 @@ index 64f7a6d88..6137cdf86 100644
          GGML_UNARY_OP_ABS,
          GGML_UNARY_OP_SGN,
          GGML_UNARY_OP_NEG,
-         GGML_UNARY_OP_STEP,
-@@ -904,16 +911,23 @@ extern "C" {
+@@ -913,16 +919,23 @@ extern "C" {
              struct ggml_tensor  * a);
  
      // count number of equal elements in a and b
@@ -67,14 +66,14 @@ index 64f7a6d88..6137cdf86 100644
              struct ggml_tensor  * b);
  
      // repeat a to the specified shape
-@@ -2342,16 +2356,38 @@ extern "C" {
+@@ -2397,16 +2410,38 @@ extern "C" {
      GGML_API struct ggml_tensor * ggml_flash_attn_back(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * q,
-            struct ggml_tensor  * k,
-            struct ggml_tensor  * v,
-            struct ggml_tensor  * d,
-            bool                  masked);
+             struct ggml_context * ctx,
+             struct ggml_tensor  * q,
+             struct ggml_tensor  * k,
+             struct ggml_tensor  * v,
+             struct ggml_tensor  * d,
+             bool                  masked);
  
 +    enum ggml_flash_attn_ext_back_target {
 +        GGML_FLASH_ATTN_EXT_BACK_STATS = 0, // [2, n_batch, n_head, ne3]: (logsumexp, dot(grad_o, o)) per q row
@@ -106,11 +105,11 @@ index 64f7a6d88..6137cdf86 100644
      GGML_API struct ggml_tensor * ggml_ssm_scan(
              struct ggml_context * ctx,
              struct ggml_tensor  * s,
-@@ -2484,16 +2520,23 @@ extern "C" {
-             struct ggml_tensor  * g,
+@@ -2563,16 +2598,23 @@ extern "C" {
              struct ggml_tensor  * beta,
              struct ggml_tensor  * state,
-             int64_t               K);
+             int64_t               K),
+         "use ggml_gated_delta_net_ext instead");
  
      // g and beta arrive before their activations (scalar gate only):
      //   beta -> sigmoid(beta), g -> a[h] * softplus(g + dt_bias[h])
@@ -130,7 +129,7 @@ index 64f7a6d88..6137cdf86 100644
      // TurboQuant Walsh-Hadamard Transform (O(d log d) rotation for KV cache compression)
      // Applies WHT rotation to 128-element groups along ne[0]: sign1 -> butterfly -> sign2 -> normalize
      // direction: 0 = forward (signs1 -> WHT -> signs2), 1 = inverse (signs2 -> WHT -> signs1)
-@@ -2680,16 +2723,35 @@ extern "C" {
+@@ -2776,16 +2818,35 @@ extern "C" {
              struct ggml_tensor  * b); // labels
  
      GGML_API struct ggml_tensor * ggml_cross_entropy_loss_back(
@@ -167,10 +166,10 @@ index 64f7a6d88..6137cdf86 100644
              struct ggml_tensor  * grad,
              struct ggml_tensor  * m,
 diff --git a/ggml/src/ggml-alloc.c b/ggml/src/ggml-alloc.c
-index 2db6cbbd8..a48814b1a 100644
+index 2a0e0b3e0..e1dc475ee 100644
 --- a/ggml/src/ggml-alloc.c
 +++ b/ggml/src/ggml-alloc.c
-@@ -1084,16 +1084,29 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
+@@ -1085,16 +1085,29 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
  #ifndef NDEBUG
                  GGML_LOG_DEBUG("%s: src %d (%s) of node %s is not valid\n", __func__, j, src->name, node->name);
  #endif
@@ -201,10 +200,10 @@ index 2db6cbbd8..a48814b1a 100644
  #ifndef NDEBUG
              GGML_LOG_DEBUG("%s: reallocating buffers automatically\n", __func__);
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 4ffa44406..acff9692c 100644
+index cd0ebe68c..ef1b13021 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -3054,16 +3054,18 @@ ggml_backend_t ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched,
+@@ -3135,16 +3135,18 @@ ggml_backend_t ggml_backend_sched_get_tensor_backend(ggml_backend_sched_t sched,
  bool ggml_op_alloc_size_may_expand(enum ggml_op op) {
      switch (op) {
          case GGML_OP_FLASH_ATTN_EXT:
@@ -216,18 +215,18 @@ index 4ffa44406..acff9692c 100644
 +        case GGML_OP_GATED_DELTA_NET_BACK:
 +        case GGML_OP_OUT_PROD:
          case GGML_OP_ARGMAX:
+         case GGML_OP_CONV_2D:
              return true;
          default:
              return false;
      }
  }
  
- enum ggml_status ggml_backend_view_init(struct ggml_tensor * tensor) {
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index d49aad274..35f4a2adf 100644
+index 05be77e34..66f56d99b 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
-@@ -1938,16 +1938,20 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+@@ -2076,16 +2076,20 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
          case GGML_OP_ARGMAX:
              {
                  ggml_compute_forward_argmax(params, tensor);
@@ -248,7 +247,7 @@ index d49aad274..35f4a2adf 100644
              {
                  ggml_compute_forward_repeat_back(params, tensor);
              } break;
-@@ -2193,16 +2197,20 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+@@ -2339,16 +2343,20 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
          case GGML_OP_SOLVE_TRI:
              {
                  ggml_compute_forward_solve_tri(params, tensor);
@@ -269,7 +268,7 @@ index d49aad274..35f4a2adf 100644
              {
                  ggml_compute_forward_lightning_indexer(params, tensor);
              } break;
-@@ -2247,16 +2255,30 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
+@@ -2393,16 +2401,30 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
                  ggml_compute_forward_cross_entropy_loss(params, tensor);
              }
              break;
@@ -300,7 +299,7 @@ index d49aad274..35f4a2adf 100644
          case GGML_OP_OPT_STEP_SGD:
              {
                  ggml_compute_forward_opt_step_sgd(params, tensor);
-@@ -2390,22 +2412,24 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+@@ -2536,22 +2558,24 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
          case GGML_OP_SQRT:
          case GGML_OP_LOG:
          case GGML_OP_SIN:
@@ -325,7 +324,7 @@ index d49aad274..35f4a2adf 100644
              {
                  n_tasks = n_threads;
              } break;
-@@ -2537,16 +2561,17 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+@@ -2683,16 +2707,17 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
          case GGML_OP_PAD:
          case GGML_OP_PAD_REFLECT_1D:
          case GGML_OP_ROLL:
@@ -343,7 +342,7 @@ index d49aad274..35f4a2adf 100644
                  n_tasks = n_threads;
              } break;
          case GGML_OP_RWKV_WKV6:
-@@ -2599,16 +2624,18 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
+@@ -2745,16 +2770,18 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
                  if (p.n_tasks == GGML_N_TASKS_MAX) {
                      n_tasks = n_threads;
                  } else {
@@ -362,7 +361,7 @@ index d49aad274..35f4a2adf 100644
          case GGML_OP_NONE:
              {
                  n_tasks = 1;
-@@ -3132,23 +3159,40 @@ struct ggml_cplan ggml_graph_plan(
+@@ -3279,24 +3306,41 @@ struct ggml_cplan ggml_graph_plan(
                              cur += sizeof(float)*mxDn*n_tasks; // this is overestimated by x2
                          }
                      } break;
@@ -381,9 +380,10 @@ index d49aad274..35f4a2adf 100644
 +                    } break;
                  case GGML_OP_GATED_DELTA_NET:
                      {
-                         const int64_t S_v = node->src[2]->ne[0];
-                         const int64_t K   = ggml_get_op_params_i32(node, 0);
-                         const int64_t per_thread = S_v + (K > 1 ? S_v * S_v : 0);
+                         const int64_t S_v  = node->src[2]->ne[0];
+                         const int64_t K    = ggml_get_op_params_i32(node, 0);
+                         const bool    keep = node->src[6] && ggml_get_op_params_i32(node, 2) != 0;
+                         const int64_t per_thread = S_v + (K > 1 || keep ? S_v * S_v : 0);
                          cur = per_thread * sizeof(float) * n_tasks;
                      } break;
 +                case GGML_OP_GATED_DELTA_NET_BACK:
@@ -404,7 +404,7 @@ index d49aad274..35f4a2adf 100644
                          GGML_ABORT("fatal error");
                      }
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index aadd63600..d149d4e43 100644
+index cab6dfb17..dc9823495 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -516,19 +516,27 @@ static void ggml_compute_forward_dup_from_q(
@@ -501,7 +501,7 @@ index aadd63600..d149d4e43 100644
  
      const ggml_tensor * src0 = dst->src[0];
  
-@@ -9824,16 +9859,214 @@ void ggml_compute_forward_flash_attn_back(
+@@ -10094,16 +10129,214 @@ void ggml_compute_forward_flash_attn_back(
              } break;
          default:
              {
@@ -716,7 +716,7 @@ index aadd63600..d149d4e43 100644
      const ggml_tensor * src0 = dst->src[0]; // conv_x
      const ggml_tensor * src1 = dst->src[1]; // conv1d.weight
  
-@@ -11242,16 +11475,185 @@ void ggml_compute_forward_gated_delta_net(
+@@ -11583,16 +11816,185 @@ void ggml_compute_forward_gated_delta_net(
          default:
              {
                  GGML_ABORT("fatal error");
@@ -902,7 +902,7 @@ index aadd63600..d149d4e43 100644
      for (int64_t idst = 0; idst < hc; ++idst) {
          float sum = eps;
          for (int64_t isrc = 0; isrc < hc; ++isrc) {
-@@ -12183,16 +12585,87 @@ void ggml_compute_forward_cross_entropy_loss_back(
+@@ -12584,16 +12986,87 @@ void ggml_compute_forward_cross_entropy_loss_back(
              } break;
          default:
              {
@@ -991,7 +991,7 @@ index aadd63600..d149d4e43 100644
      const ggml_tensor * src0_grad_m  = dst->src[2];
      const ggml_tensor * src0_grad_v  = dst->src[3];
 diff --git a/ggml/src/ggml-cpu/ops.h b/ggml/src/ggml-cpu/ops.h
-index 052b88d27..e6a13655c 100644
+index 534493f5d..d25cb2545 100644
 --- a/ggml/src/ggml-cpu/ops.h
 +++ b/ggml/src/ggml-cpu/ops.h
 @@ -32,16 +32,17 @@ void ggml_compute_forward_add_id(const struct ggml_compute_params * params, stru
@@ -1008,11 +1008,11 @@ index 052b88d27..e6a13655c 100644
  void ggml_compute_forward_repeat_back(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_concat(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_silu_back(const struct ggml_compute_params * params, struct ggml_tensor * dst);
+ void ggml_compute_forward_sigmoid_back(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_norm(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_rms_norm(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_rms_norm_mul_fused(const struct ggml_compute_params * params, struct ggml_tensor * dst_rms_norm, struct ggml_tensor * dst_mul);
- void ggml_compute_forward_rms_norm_back(const struct ggml_compute_params * params, struct ggml_tensor * dst);
-@@ -97,27 +98,31 @@ void ggml_compute_forward_unary(const struct ggml_compute_params * params, struc
+@@ -99,27 +100,31 @@ void ggml_compute_forward_unary(const struct ggml_compute_params * params, struc
  void ggml_compute_forward_glu(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_get_rel_pos(const struct ggml_compute_params * params, struct ggml_tensor * dst);
  void ggml_compute_forward_add_rel_pos(const struct ggml_compute_params * params, struct ggml_tensor * dst);
@@ -1045,15 +1045,15 @@ index 052b88d27..e6a13655c 100644
  }
  #endif
 diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
-index 0bde42853..9b4302144 100644
+index 3c83eeca4..16449b7d0 100644
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -1168,19 +1168,25 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
-     "OPT_STEP_ADAMW",
-     "OPT_STEP_SGD",
- 
+@@ -1173,19 +1173,24 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
      "GLU",
  
+     "SLEEP",
+ 
+     "SIGMOID_BACK",
      "TOSH_DMOE_PUBLISH",
      "TOSH_DMOE_JOIN",
      "TOSH_DMOE_OBSERVE",
@@ -1065,8 +1065,8 @@ index 0bde42853..9b4302144 100644
 +    "GATED_DELTA_NET_BACK",
  };
  
--static_assert(GGML_OP_COUNT == 99, "GGML_OP_COUNT != 99");
-+static_assert(GGML_OP_COUNT == 108, "GGML_OP_COUNT != 108");
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
+ static_assert(GGML_OP_COUNT == 110, "GGML_OP_COUNT != 110");
  
  static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
      "none",
@@ -1074,13 +1074,12 @@ index 0bde42853..9b4302144 100644
      "x",
      "x+y",
      "x[i]+y",
-     "view(x,nb,offset)+=y->x",
-@@ -1286,19 +1292,25 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
-     "adamw(x)",
-     "sgd(x)",
- 
+@@ -1295,19 +1300,24 @@ static const char * GGML_OP_SYMBOL[GGML_OP_COUNT] = {
      "glu(x)",
  
+     "sleep(x)",
+ 
+     "sigmoid_back(x)",
      "dmoe_publish(x)",
      "dmoe_join(x)",
      "dmoe_observe(x)",
@@ -1092,8 +1091,8 @@ index 0bde42853..9b4302144 100644
 +    "gated_delta_net_back(x)",
  };
  
--static_assert(GGML_OP_COUNT == 99, "GGML_OP_COUNT != 99");
-+static_assert(GGML_OP_COUNT == 108, "GGML_OP_COUNT != 108");
+-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT != 101");
+ static_assert(GGML_OP_COUNT == 110, "GGML_OP_COUNT != 110");
  
  static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
  
@@ -1101,8 +1100,7 @@ index 0bde42853..9b4302144 100644
      "ABS",
      "SGN",
      "NEG",
-     "STEP",
-@@ -2617,16 +2629,36 @@ struct ggml_tensor * ggml_count_equal(
+@@ -2643,16 +2653,36 @@ struct ggml_tensor * ggml_count_equal(
  
      result->op     = GGML_OP_COUNT_EQUAL;
      result->src[0] = a;
@@ -1139,7 +1137,7 @@ index 0bde42853..9b4302144 100644
          struct ggml_tensor  * b) {
      GGML_ASSERT(ggml_can_repeat(a, b));
  
-@@ -5749,16 +5781,77 @@ struct ggml_tensor * ggml_flash_attn_back(
+@@ -5955,16 +5985,77 @@ struct ggml_tensor * ggml_flash_attn_back(
      result->src[0] = q;
      result->src[1] = k;
      result->src[2] = v;
@@ -1217,7 +1215,7 @@ index 0bde42853..9b4302144 100644
          struct ggml_tensor  * c) {
      GGML_ASSERT(ggml_is_3d(sx));
      GGML_ASSERT(ggml_is_matrix(c));
-@@ -6371,16 +6464,70 @@ struct ggml_tensor * ggml_cross_entropy_loss_back(
+@@ -6603,16 +6694,70 @@ struct ggml_tensor * ggml_cross_entropy_loss_back(
      result->op     = GGML_OP_CROSS_ENTROPY_LOSS_BACK;
      result->src[0] = a;
      result->src[1] = b;
@@ -1288,22 +1286,23 @@ index 0bde42853..9b4302144 100644
          struct ggml_tensor  * grad,
          struct ggml_tensor  * m,
          struct ggml_tensor  * v,
-@@ -6513,16 +6660,40 @@ struct ggml_tensor * ggml_gated_delta_net(
-     result->src[2] = v;
-     result->src[3] = g;
-     result->src[4] = beta;
-     result->src[5] = state;
- 
-     return result;
+@@ -6802,17 +6947,41 @@ struct ggml_tensor * ggml_gated_delta_net(
+         struct ggml_tensor  * v,
+         struct ggml_tensor  * g,
+         struct ggml_tensor  * beta,
+         struct ggml_tensor  * state,
+         int64_t               K) {
+     return ggml_gated_delta_net_impl(ctx, q, k, v, g, beta, state, NULL, NULL, NULL, NULL, K, false);
  }
  
 +struct ggml_tensor * ggml_gated_delta_net_back(
 +        struct ggml_context * ctx,
 +        struct ggml_tensor  * gdn,
 +        struct ggml_tensor  * grad) {
-+    GGML_ASSERT(gdn->op == GGML_OP_GATED_DELTA_NET);
+     GGML_ASSERT(gdn->op == GGML_OP_GATED_DELTA_NET);
 +    GGML_ASSERT(gdn->src[3]->ne[0] == 1 && "backward of the per-channel gate is not implemented");
-+    GGML_ASSERT(ggml_get_op_params_i32(gdn, 1) == 0 && "backward of the raw gates is not implemented");
++    GGML_ASSERT(ggml_get_op_params_i32(gdn, 3) == 0 && "backward of the raw gates is not implemented");
++    GGML_ASSERT(gdn->src[6] == NULL && "backward of the replay is not implemented");
 +    GGML_ASSERT(grad->type == GGML_TYPE_F32 && ggml_is_contiguous(grad) && ggml_are_same_shape(grad, gdn));
 +
 +    int64_t n = 0;
@@ -1329,7 +1328,7 @@ index 0bde42853..9b4302144 100644
      GGML_ASSERT(gdn->src[3]->ne[0] == 1);
  
      const int64_t H = gdn->src[2]->ne[1];
-@@ -6872,17 +7043,24 @@ static void ggml_hash_map_free(struct hash_map * map) {
+@@ -7164,17 +7333,24 @@ static void ggml_hash_map_free(struct hash_map * map) {
  static void ggml_add_or_set(
          struct ggml_context * ctx,
          struct ggml_cgraph  * cgraph,
@@ -1355,7 +1354,7 @@ index 0bde42853..9b4302144 100644
  }
  
  static void ggml_acc_or_set(
-@@ -6891,51 +7069,64 @@ static void ggml_acc_or_set(
+@@ -7183,51 +7359,64 @@ static void ggml_acc_or_set(
          size_t                isrc,
          struct ggml_tensor  * tensor,
          const  size_t         nb1,
@@ -1424,7 +1423,7 @@ index 0bde42853..9b4302144 100644
      const size_t isrc1 = src1 ? ggml_hash_find(hash_set, src1) : (size_t) -1;
      const size_t isrc2 = src2 ? ggml_hash_find(hash_set, src2) : (size_t) -1;
      const bool src0_needs_grads = src0 && isrc0 != GGML_HASHSET_FULL && ggml_bitset_get(hash_set->used, isrc0) && grads_needed[isrc0];
-@@ -6977,17 +7168,17 @@ static void ggml_compute_backward(
+@@ -7269,17 +7458,17 @@ static void ggml_compute_backward(
                  ggml_add_or_set(ctx, cgraph, isrc1, ggml_reshape(ctx, ggml_cont(ctx, tensor_grad_view), src1));
              }
          } break;
@@ -1443,7 +1442,7 @@ index 0bde42853..9b4302144 100644
              }
              if (src1_needs_grads) {
                  struct ggml_tensor * tmp = ggml_mul(ctx, src0, grad);
-@@ -6997,17 +7188,18 @@ static void ggml_compute_backward(
+@@ -7289,17 +7478,18 @@ static void ggml_compute_backward(
                  ggml_add_or_set(ctx, cgraph, isrc1, tmp);
              }
          } break;
@@ -1463,7 +1462,7 @@ index 0bde42853..9b4302144 100644
              }
          } break;
          case GGML_OP_SQRT: {
-@@ -7054,17 +7246,19 @@ static void ggml_compute_backward(
+@@ -7346,17 +7536,19 @@ static void ggml_compute_backward(
              if (src0_needs_grads) {
                  ggml_add_or_set(ctx, cgraph, isrc0, ggml_repeat(ctx, grad, src0));
              }
@@ -1484,7 +1483,7 @@ index 0bde42853..9b4302144 100644
              // s0 = np.random.randn(5, 10)
              // s1 = np.random.randn(10, 3)
              // t = s0.dot(s1)
-@@ -7073,58 +7267,66 @@ static void ggml_compute_backward(
+@@ -7365,58 +7557,66 @@ static void ggml_compute_backward(
              // dt = np.random.randn(*t.shape) # same shape as t
              // ds0 = dt.dot(s1.T) #.T gives the transpose of the matrix
              // ds1 = t.T.dot(dt)
@@ -1569,7 +1568,7 @@ index 0bde42853..9b4302144 100644
              const size_t nb3    = ((const int32_t *) tensor->op_params)[2];
              const size_t offset = ((const int32_t *) tensor->op_params)[3];
  
-@@ -7229,17 +7431,18 @@ static void ggml_compute_backward(
+@@ -7521,17 +7721,18 @@ static void ggml_compute_backward(
                  ggml_add_or_set(ctx, cgraph, isrc0, ggml_get_rows_back(ctx, grad, src1, src0));
              }
              if (src1_needs_grads) {
@@ -1589,7 +1588,27 @@ index 0bde42853..9b4302144 100644
                  float max_bias = 0.0f;
  
                  memcpy(&scale,    (const float *) tensor->op_params + 0, sizeof(float));
-@@ -7342,45 +7545,179 @@ static void ggml_compute_backward(
+@@ -7619,36 +7820,38 @@ static void ggml_compute_backward(
+                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, ggml_step(ctx, src0), grad));
+                     }
+                 } break;
+                 case GGML_UNARY_OP_SILU: {
+                     if (src0_needs_grads) {
+                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_silu_back(ctx, grad, src0));
+                     }
+                 } break;
+-                case GGML_UNARY_OP_SIGMOID: {
+-                    if (src0_needs_grads) {
+-                        ggml_add_or_set(ctx, cgraph, isrc0, ggml_sigmoid_back(ctx, grad, src0));
+-                    }
+-                } break;
+                 case GGML_UNARY_OP_EXP: {
+                     if (src0_needs_grads) {
+                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, tensor, grad));
+                     }
+                 } break;
+                 case GGML_UNARY_OP_EXPM1: {
+                     if (src0_needs_grads) {
                          ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, ggml_exp(ctx, src0)));
                      }
                  } break;
@@ -1605,11 +1624,15 @@ index 0bde42853..9b4302144 100644
 +                            ggml_mul(ctx, grad, ggml_mul(ctx, tensor, ggml_scale_bias(ctx, tensor, -1.0f, 1.0f))));
 +                    }
 +                } break;
+                 case GGML_UNARY_OP_TANH: {
+                     if (src0_needs_grads) {
+                         struct ggml_tensor * tanh_sq  = ggml_sqr(ctx, tensor);
+                         struct ggml_tensor * one_m_sq = ggml_scale_bias(ctx, tanh_sq, -1.0f, 1.0f);
+                         ggml_add_or_set(ctx, cgraph, isrc0, ggml_mul(ctx, grad, one_m_sq));
+                     }
+                 } break;
                  default: {
-                     fprintf(stderr, "%s: unsupported unary op for backward pass: %s\n",
-                         __func__, ggml_unary_op_name(ggml_get_unary_op(tensor)));
-                     GGML_ABORT("fatal error");
-                 } //break;
+@@ -7659,47 +7862,157 @@ static void ggml_compute_backward(
              }
          } break;
          case GGML_OP_CROSS_ENTROPY_LOSS: {
@@ -1673,9 +1696,15 @@ index 0bde42853..9b4302144 100644
 +                    src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3], grad->nb[1], grad->nb[2], grad->nb[3], offset)));
 +            }
 +        } break;
-+        case GGML_OP_CONCAT: {
+         case GGML_OP_CONCAT: {
+-            const int32_t dim = ggml_get_op_params_i32(tensor, 0);
 +            const int dim = ggml_get_op_params_i32(tensor, 0);
-+            if (src0_needs_grads) {
+             if (src0_needs_grads) {
+-                size_t offset = 0;
+-                struct ggml_tensor * grad_a = ggml_view_4d(ctx, grad,
+-                    src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3],
+-                    grad->nb[1], grad->nb[2], grad->nb[3], offset);
+-                ggml_add_or_set(ctx, cgraph, isrc0, ggml_cont(ctx, grad_a));
 +                ggml_add_or_set(ctx, cgraph, isrc0, ggml_cont(ctx, ggml_view_4d(ctx, grad,
 +                    src0->ne[0], src0->ne[1], src0->ne[2], src0->ne[3], grad->nb[1], grad->nb[2], grad->nb[3], 0)));
 +            }
@@ -1697,8 +1726,13 @@ index 0bde42853..9b4302144 100644
 +                dB = ggml_mul_mat(ctx, ggml_cont(ctx, ggml_transpose(ctx, grad)),
 +                                       ggml_cont(ctx, ggml_transpose(ctx, inv)));
 +                ggml_mul_mat_set_hint(dB, GGML_HINT_GRADIENT);
-+            }
-+            if (src1_needs_grads) {
+             }
+             if (src1_needs_grads) {
+-                size_t offset = src0->ne[dim] * grad->nb[dim];
+-                struct ggml_tensor * grad_b = ggml_view_4d(ctx, grad,
+-                    src1->ne[0], src1->ne[1], src1->ne[2], src1->ne[3],
+-                    grad->nb[1], grad->nb[2], grad->nb[3], offset);
+-                ggml_add_or_set(ctx, cgraph, isrc1, ggml_cont(ctx, grad_b));
 +                ggml_add_or_set(ctx, cgraph, isrc1, dB);
 +            }
 +            if (src0_needs_grads) {
@@ -1759,13 +1793,11 @@ index 0bde42853..9b4302144 100644
 +                        ggml_add_or_set(ctx, cgraph, isrc2, ggml_view_4d(ctx, dkv, src1->ne[0], src1->ne[1], src1->ne[2], src1->ne[3], dkv->nb[1], dkv->nb[2], dkv->nb[3], src1->ne[3]*dkv->nb[3]));
 +                    }
 +                }
-+            }
-+        } break;
+             }
+         } break;
          case GGML_OP_NONE: {
              // noop
          } break;
          case GGML_OP_COUNT:
          default: {
              GGML_ABORT("%s: unsupported ggml op for backward pass: %s\n", __func__, ggml_op_name(tensor->op));
-         } //break;
-     }

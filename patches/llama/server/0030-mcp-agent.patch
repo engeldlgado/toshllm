@@ -1,8 +1,8 @@
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 45295068c..3c47f9b14 100644
+index 4c27ea018..f96b2210e 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
-@@ -3379,16 +3379,23 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -3403,16 +3403,23 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
      ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_REUSE_PORT"));
      add_opt(common_arg(
          {"--path"}, "PATH",
@@ -26,7 +26,7 @@ index 45295068c..3c47f9b14 100644
          params.cors_origins.c_str()),
          [](common_params & params, const std::string & value) {
              params.cors_origins = value;
-@@ -3489,16 +3496,45 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -3521,16 +3528,45 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
      add_opt(common_arg(
          {"--mcp-servers-json"}, "JSON",
          "experimental: inline JSON with MCP server definitions (Cursor-compatible format) - do not enable in untrusted environments (default: none)\n"
@@ -73,10 +73,10 @@ index 45295068c..3c47f9b14 100644
              if (value) {
                  params.server_tools = {"all"};
 diff --git a/common/common.h b/common/common.h
-index 31cc73f19..d6c80beb7 100644
+index e2f50e89d..ccc97355f 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -662,16 +662,17 @@ struct common_params {
+@@ -670,16 +670,17 @@ struct common_params {
      int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
      bool    cache_ram_explicit  = false; // set by --cache-ram, decision models disable the cache otherwise
  
@@ -94,7 +94,7 @@ index 31cc73f19..d6c80beb7 100644
      // server CORS params
      std::string cors_origins = "*";
      std::string cors_methods = "GET, POST, DELETE, OPTIONS";
-@@ -710,16 +711,20 @@ struct common_params {
+@@ -720,16 +721,20 @@ struct common_params {
      // enable built-in tools
      std::vector<std::string> server_tools;
      std::string server_tools_runtime;
@@ -115,12 +115,33 @@ index 31cc73f19..d6c80beb7 100644
      int models_memory_margin = 0;       // MiB of device memory to keep free when loading models (0 = no memory accounting)
      bool models_autoload = true;        // automatically load models when requested via the router server
      std::string models_preset_hf = "";  // show a warning about remote presets on router loaded (if not empty)
+diff --git a/ggml/src/ggml-metal/kernels/gated_delta_net.metal b/ggml/src/ggml-metal/kernels/gated_delta_net.metal
+index ab8c4ee04..147345c93 100644
+--- a/ggml/src/ggml-metal/kernels/gated_delta_net.metal
++++ b/ggml/src/ggml-metal/kernels/gated_delta_net.metal
+@@ -241,17 +241,16 @@ kernel void kernel_gated_delta_net_impl(
+                 FOR_UNROLL (short j = 0; j < NSG; j++) {
+                     const short is = tx*NSG + j;
+                     dst_state[is] = ls[j];
+                 }
+             }
+         }
+     }
+ 
+-    // replay with keep: the state output is the state after the replay
+     if (K == 1 && !(FC_gated_delta_net_rep && args.keep)) {
+         device float * dst_state = dst_state1;
+         FOR_UNROLL (short j = 0; j < NSG; j++) {
+             const short is = tx*NSG + j;
+             dst_state[is] = ls[j];
+         }
+     }
+ 
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 911fac055..750fda533 100644
+index e4e9ca4f3..2423566b3 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -5742,16 +5742,17 @@ static json get_res_props(const server_context_meta & meta, const common_params
-         { "ui_settings",                 meta.json_ui_settings },
+@@ -5709,16 +5709,17 @@ static json get_res_props(const server_context_meta & meta, const common_params
          { "chat_template",               tmpl_default },
          { "chat_template_caps",          meta.chat_template_caps },
          { "bos_token",                   meta.bos_token_str },
@@ -128,6 +149,7 @@ index 911fac055..750fda533 100644
          { "build_info",                  meta.build_info },
          { "is_sleeping",                 is_sleeping },
          { "cors_proxy_enabled",          params.ui_mcp_proxy },
+         { "ui_agent",                    params.ui_agent },
 +        { "tosh_agent",                  !params.mcp_agent.empty() },
      };
  
@@ -138,16 +160,80 @@ index 911fac055..750fda533 100644
          props["voices"] = meta.tts_voices;
      }
 diff --git a/tools/server/server-http.cpp b/tools/server/server-http.cpp
-index 5bdece55b..ed2681cf3 100644
+index 41bf26a4b..19ae8f047 100644
 --- a/tools/server/server-http.cpp
 +++ b/tools/server/server-http.cpp
-@@ -479,16 +479,26 @@ bool server_http_context::init_listener(const common_params & params) {
+@@ -4,16 +4,17 @@
+ #include "server-common.h"
+ #include "ui.h"
+ 
+ #include <cpp-httplib/httplib.h>
+ 
+ #include <algorithm>
+ #include <cctype>
+ #include <cstdio>
++#include <filesystem>
+ #include <functional>
+ #include <future>
+ #include <memory>
+ #include <string>
+ #include <thread>
+ #include <mutex>
+ 
+ //
+@@ -339,24 +340,43 @@ bool server_http_context::init_listener(const common_params & params) {
+         std::unordered_set<std::string> endpoints {
+             "/health",
+             "/v1/health",
+         };
+         endpoints.insert(frontend_paths.begin(), frontend_paths.end());
+         return endpoints;
+     }();
+ 
+-    auto middleware_validate_api_key = [api_keys = params.api_keys](const httplib::Request & req, httplib::Response & res) {
++    // a UI served from disk (--path) and its map tiles load without a key, like the embedded assets;
++    // the page then asks for the key before its first API call
++    auto is_static_file = [public_path = params.public_path, tiles_path = params.tiles_path, prefix = params.api_prefix](const httplib::Request & req) {
++        if ((req.method != "GET" && req.method != "HEAD") || req.path.rfind(prefix, 0) != 0) {
++            return false;
++        }
++        std::string path = req.path.substr(prefix.size());
++        std::string root = public_path;
++        if (!tiles_path.empty() && path.rfind("/tiles/", 0) == 0) {
++            root = tiles_path;
++            path = path.substr(6);
++        }
++        if (root.empty() || path.size() < 2 || path[0] != '/' || path.find("..") != std::string::npos) {
++            return false;
++        }
++        std::error_code ec;
++        return std::filesystem::is_regular_file(std::filesystem::path(root) / path.substr(1), ec);
++    };
++
++    auto middleware_validate_api_key = [api_keys = params.api_keys, is_static_file](const httplib::Request & req, httplib::Response & res) {
+         // If API key is not set, skip validation
+         if (api_keys.empty()) {
+             return true;
+         }
+ 
+         // If path is public or a UI asset, skip validation
+-        if (get_public_endpoints.count(req.path)) {
++        if (get_public_endpoints.count(req.path) || is_static_file(req)) {
+             return true;
+         }
+ 
+         // Check for API key in the Authorization header
+         std::string req_api_key = req.get_header_value("Authorization");
+         if (req_api_key.empty()) {
+             // retry with anthropic header
+             req_api_key = req.get_header_value("X-Api-Key");
+@@ -491,16 +511,26 @@ bool server_http_context::init_listener(const common_params & params) {
      srv->new_task_queue = [this] {
          return new server_http_task_queue(*pimpl->pool);
      };
  
      //
-     // Web UI setup
+     // Llama Chat setup
      //
  
 +    // a map reads its tiles in byte ranges; the CORS middleware above answers for the origin
@@ -168,7 +254,7 @@ index 5bdece55b..ed2681cf3 100644
          // register static assets routes
          if (!params.public_path.empty()) {
              // Set the base directory for serving static files
-@@ -793,17 +803,18 @@ void server_http_context::get(const std::string & path, const server_http_contex
+@@ -811,17 +841,18 @@ void server_http_context::get(const std::string & path, const server_http_contex
      auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
          server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
              get_params(req),
@@ -188,7 +274,7 @@ index 5bdece55b..ed2681cf3 100644
      for (const auto & srv : pimpl->servers) {
          srv->Get(full_path, callback);
      }
-@@ -844,17 +855,18 @@ void server_http_context::post(const std::string & path, const server_http_conte
+@@ -862,17 +893,18 @@ void server_http_context::post(const std::string & path, const server_http_conte
  
          server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
              get_params(req),
@@ -208,7 +294,7 @@ index 5bdece55b..ed2681cf3 100644
      for (const auto & srv : pimpl->servers) {
          srv->Post(full_path, callback);
      }
-@@ -915,17 +927,18 @@ void server_http_context::del(const std::string & path, const server_http_contex
+@@ -933,17 +965,18 @@ void server_http_context::del(const std::string & path, const server_http_contex
      auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
          server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
              get_params(req),
@@ -251,10 +337,10 @@ index d123535e8..57c18afbd 100644
          return def;
      }
 diff --git a/tools/server/server-mcp.cpp b/tools/server/server-mcp.cpp
-index 08929ba54..4d8f305e0 100644
+index 09dc870f0..3032caff5 100644
 --- a/tools/server/server-mcp.cpp
 +++ b/tools/server/server-mcp.cpp
-@@ -207,106 +207,214 @@ static json mcp_result_to_response(const json & result) {
+@@ -237,106 +237,214 @@ static json mcp_result_to_response(const json & result) {
          }
      }
      if (result.is_object() && result.value("isError", false)) {
@@ -506,7 +592,7 @@ index 08929ba54..4d8f305e0 100644
      json resp = send_rpc(req, should_stop);
      if (!resp.contains("result")) {
          last_error = "tools/list failed: " + rpc_error_message(resp);
-@@ -326,38 +434,57 @@ std::vector<server_mcp_tool_def> server_mcp_transport::list_tools(const std::fun
+@@ -356,38 +464,57 @@ std::vector<server_mcp_tool_def> server_mcp_transport::list_tools(const std::fun
              tools.push_back(std::move(def));
          }
      }
@@ -576,7 +662,7 @@ index 08929ba54..4d8f305e0 100644
      common_subproc sp;
      FILE * in  = nullptr; // child stdin
      FILE * out = nullptr; // child stdout
-@@ -674,16 +801,17 @@ const server_mcp_server_config * server_mcp::find_config(const std::string & nam
+@@ -704,16 +831,17 @@ const server_mcp_server_config * server_mcp::find_config(const std::string & nam
          if (c.name == name) {
              return &c;
          }
@@ -594,7 +680,7 @@ index 08929ba54..4d8f305e0 100644
              }
              for (auto & p : parsed) {
                  // names must be unique across both config sources: get_or_create / find_config key on the name
-@@ -731,34 +859,43 @@ void server_mcp::start(const common_params & params) {
+@@ -761,34 +889,43 @@ void server_mcp::start(const common_params & params) {
          discovered.insert(discovered.end(), tools.begin(), tools.end());
          t->close();
      }
@@ -639,7 +725,7 @@ index 08929ba54..4d8f305e0 100644
  
      {
          std::lock_guard<std::mutex> lock(mutex);
-@@ -783,16 +920,17 @@ std::shared_ptr<server_mcp_transport> server_mcp::get_or_create(const std::strin
+@@ -813,16 +950,17 @@ std::shared_ptr<server_mcp_transport> server_mcp::get_or_create(const std::strin
              SRV_WRN("MCP '%s' is no longer alive: %s\n", name.c_str(), it->second->diagnostics().c_str());
              to_close.push_back(std::move(it->second));
              transports.erase(it);
@@ -806,7 +892,7 @@ index 2b4eb8920..0fdaf6cf1 100644
      // nullptr during cooldown or shutdown
      std::shared_ptr<server_mcp_transport> get_or_create(const std::string & name);
 diff --git a/tools/server/server-models.cpp b/tools/server/server-models.cpp
-index 5b7d34501..4995727dd 100644
+index a8077bd71..d320eabf7 100644
 --- a/tools/server/server-models.cpp
 +++ b/tools/server/server-models.cpp
 @@ -287,16 +287,21 @@ static void unset_reserved_args(common_preset & preset, bool unset_model_args) {
@@ -825,17 +911,17 @@ index 5b7d34501..4995727dd 100644
 +    preset.unset_option("LLAMA_ARG_MCP_AGENT_EXPLICIT");
      preset.unset_option("LLAMA_ARG_CONNECT");
      preset.unset_option("LLAMA_ARG_CONNECT_CODE");
+     preset.unset_option("LLAMA_ARG_MCP_SERVERS_CONFIG");
+     preset.unset_option("LLAMA_ARG_MCP_SERVERS_JSON");
      if (unset_model_args) {
          preset.unset_option("LLAMA_ARG_MODEL");
          preset.unset_option("LLAMA_ARG_SHARD");
          preset.unset_option("LLAMA_ARG_MMPROJ");
-         preset.unset_option("LLAMA_ARG_ALIAS");
-         preset.unset_option("LLAMA_ARG_HF_REPO");
 diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
-index c92f1e9f8..e48b9f7e0 100644
+index bb2684547..91c0c3d65 100644
 --- a/tools/server/server-tools.cpp
 +++ b/tools/server/server-tools.cpp
-@@ -1992,17 +1992,24 @@ static std::unique_ptr<server_tools_runtime> make_tools_runtime(const std::strin
+@@ -3006,17 +3006,24 @@ static std::unique_ptr<server_tools_runtime> make_tools_runtime(const std::strin
          return std::make_unique<server_tools_container_runtime>(spec);
      }
      make_tools_io({{"runtime", spec}}); // nothing to own, just reject a bad spec now
@@ -861,7 +947,7 @@ index c92f1e9f8..e48b9f7e0 100644
          if (!common_subproc::is_supported()) {
              throw std::runtime_error("subprocess is not enabled on this build");
          }
-@@ -2039,48 +2046,85 @@ void server_tools::setup(const std::vector<std::string> & enabled_tools,
+@@ -3054,48 +3061,85 @@ void server_tools::setup(const std::vector<std::string> & enabled_tools,
      // append MCP tools, skipping any that collide with a server tool or another MCP tool of the same "<server>_<tool>" name
      if (!mcp_mgr.empty()) {
          std::unordered_set<std::string> seen_names;
@@ -949,7 +1035,7 @@ index c92f1e9f8..e48b9f7e0 100644
              bool stream = body.value("stream", false);
  
              // accept x-tool-cwd header to override of the process
-@@ -2114,16 +2158,32 @@ void server_tools::setup(const std::vector<std::string> & enabled_tools,
+@@ -3136,16 +3180,32 @@ void server_tools::setup(const std::vector<std::string> & enabled_tools,
                  params.erase("resp_type");
              }
              auto resp_type = get_header(req.headers, "x-resp-type");
@@ -983,7 +1069,7 @@ index c92f1e9f8..e48b9f7e0 100644
  
                  res->worker = std::thread([this, id, &req, &tool, params]() mutable {
 diff --git a/tools/server/server-tools.h b/tools/server/server-tools.h
-index 5a63ee973..3b51e2832 100644
+index c65580dd4..03a495dad 100644
 --- a/tools/server/server-tools.h
 +++ b/tools/server/server-tools.h
 @@ -1,15 +1,17 @@
@@ -1004,7 +1090,7 @@ index 5a63ee973..3b51e2832 100644
      std::string name;
      std::string display_name;
      bool permission_write = false;
-@@ -39,18 +41,28 @@ struct server_tools {
+@@ -41,22 +43,31 @@ struct server_tools {
  
      // for streaming
      server_response queue_res;
@@ -1018,7 +1104,9 @@ index 5a63ee973..3b51e2832 100644
 +    std::string           agent_key;
 +    // requests carry a key the server checked, so built-in tools may run for other computers
 +    bool                  keyed = false;
-+
+     // background tasks started by exec_shell_command, stopped with everything they started when this is destroyed
+     std::unique_ptr<tools_tasks> tasks;
+ 
      void setup(const std::vector<std::string> & enabled_tools,
                 server_mcp & mcp_mgr,
 -               const std::string & tools_runtime);
@@ -1030,12 +1118,13 @@ index 5a63ee973..3b51e2832 100644
  
      server_http_context::handler_t handle_get;
      server_http_context::handler_t handle_post;
+     server_http_context::handler_t handle_tasks_events; // GET    /tools/tasks/events?conv_ids=a,b
+     server_http_context::handler_t handle_tasks_create; // POST   /tools/tasks {"conv_id": c, "from_exec_id": n}
+     server_http_context::handler_t handle_tasks_output; // GET    /tools/tasks/output?conv_id=c&id=n&from=offset
+     server_http_context::handler_t handle_tasks_stop;   // DELETE /tools/tasks?conv_id=c&id=n
  
-     server_tools();
-     ~server_tools();
- };
 diff --git a/tools/server/server.cpp b/tools/server/server.cpp
-index ca3eb2dbb..3ce50ce0c 100644
+index 1d1774ab5..ad3784602 100644
 --- a/tools/server/server.cpp
 +++ b/tools/server/server.cpp
 @@ -11,27 +11,55 @@
@@ -1088,13 +1177,13 @@ index ca3eb2dbb..3ce50ce0c 100644
 +}
  static std::atomic_flag is_terminating = ATOMIC_FLAG_INIT;
  
- static inline void signal_handler(int signal) {
-     if (is_terminating.test_and_set()) {
-         // in case it hangs, we can force terminate the server by hitting Ctrl+C twice
-         // this is for better developer experience, we can remove when the server is stable enough
-         fprintf(stderr, "Received second interrupt, terminating immediately.\n");
-         exit(1);
-@@ -54,16 +82,309 @@ int llama_server(common_params & params, int argc, char ** argv);
+ #if !defined (_WIN32)
+ // shutdown_handler locks mutexes, so it cannot run inside a signal handler
+ // the signal handler wakes up server_signal_handlers, which calls shutdown_handler
+ // never freed, so a late signal cannot use a destroyed waiter
+ static server_fd_waiter * signal_waiter = nullptr;
+ static std::atomic<int> signal_received{0};
+@@ -65,16 +93,309 @@ int llama_server(common_params & params, int argc, char ** argv);
  void llama_server_terminate();
  void llama_server_terminate() {
      if (shutdown_handler) {
@@ -1404,7 +1493,7 @@ index ca3eb2dbb..3ce50ce0c 100644
          error_type error;
          try {
              return func(req);
-@@ -165,29 +486,32 @@ static bool server_prepare_params(common_params & params, server_role_type role_
+@@ -177,29 +498,32 @@ static bool server_prepare_params(common_params & params, server_role_type role_
          SRV_WRN("%s", "--connect-code is ignored without --connect\n");
          params.server_connect_code.clear();
      }
@@ -1440,7 +1529,7 @@ index ca3eb2dbb..3ce50ce0c 100644
      ctx_http.post("/tts",                      ex_wrapper(routes.post_tts));
      ctx_http.post("/v1/audio/speech",          ex_wrapper(routes.post_speech_oai));
      ctx_http.post("/audio/speech",             ex_wrapper(routes.post_speech_oai));
-@@ -236,17 +560,18 @@ static void server_register_stream_routes(
+@@ -248,17 +572,18 @@ static void server_register_stream_routes(
  
  // the features behind a flag, and the warning about the ones that must not face untrusted clients
  // returns false when one of them fails to start
@@ -1460,7 +1549,7 @@ index ca3eb2dbb..3ce50ce0c 100644
              {"error", {
                  {"message", "this feature is disabled"},
                  {"type", "feature_disabled"},
-@@ -293,17 +618,24 @@ static bool server_setup_features(
+@@ -307,17 +632,24 @@ static bool server_setup_features(
          mcp_mgr.start(params);
      } catch (const std::exception & e) {
          SRV_ERR("MCP starting failed: %s\n", e.what());
@@ -1484,9 +1573,9 @@ index ca3eb2dbb..3ce50ce0c 100644
          }
          ctx_http.get ("/tools",           ex_wrapper(tools.handle_get));
          ctx_http.post("/tools",           ex_wrapper(tools.handle_post));
-         if (!params.server_tools.empty()) {
-             warn_names.push_back("server tools (experimental)");
-@@ -323,16 +655,41 @@ static bool server_setup_features(
+         ctx_http.get ("/tools/tasks/events", ex_wrapper(tools.handle_tasks_events));
+         ctx_http.get ("/tools/tasks/output", ex_wrapper(tools.handle_tasks_output));
+@@ -345,16 +677,41 @@ static bool server_setup_features(
          std::string features;
          for (const auto & name : warn_names) {
              if (!features.empty()) features += ", ";
@@ -1523,12 +1612,12 @@ index ca3eb2dbb..3ce50ce0c 100644
      return true;
  }
  
- static void server_install_signal_handlers() {
- #if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
-     struct sigaction sigint_action;
-     sigint_action.sa_handler = signal_handler;
-     sigemptyset (&sigint_action.sa_mask);
-@@ -553,23 +910,25 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
+ // must be declared after the variables used by shutdown_handler, so the thread is joined before they are destroyed
+ struct server_signal_handlers {
+     std::thread th;
+     std::atomic<bool> stopping{false};
+ 
+@@ -598,23 +955,25 @@ static int server_run_router(common_params & params, int argc, char ** argv, con
      routes.get_models                  = models_routes->get_router_models;
  
      ctx_http.post("/models",               ex_wrapper(models_routes->post_router_models));
@@ -1556,7 +1645,7 @@ index ca3eb2dbb..3ce50ce0c 100644
          // stop the session GC first, it finalizes live sessions and wakes pending readers
          server_stream_session_manager_stop();
          if (models_routes.has_value()) {
-@@ -655,23 +1014,25 @@ static int server_run_instance(common_params & params, server_role & role, commo
+@@ -707,28 +1066,30 @@ static int server_run_instance(common_params & params, server_role & role, commo
      server_tools   tools;
  
      server_http_context ctx_http;
@@ -1573,6 +1662,11 @@ index ca3eb2dbb..3ce50ce0c 100644
          server_stream_make_get_handler(),
          server_stream_make_lookup_handler(),
          server_stream_make_delete_handler());
+     if (!managed) {
+         ctx_http.get("/models/sse", ex_wrapper(sse.make_handler([&sse_stopping]() {
+             return sse_stopping.load(std::memory_order_relaxed);
+         })));
+     }
  
 -    if (!server_setup_features(ctx_http, params, mcp_mgr, tools, SERVER_ROLE_INSTANCE)) {
 +    if (!server_setup_features(ctx_http, params, mcp_mgr, tools, SERVER_ROLE_INSTANCE, agent_key)) {
@@ -1580,7 +1674,7 @@ index ca3eb2dbb..3ce50ce0c 100644
      }
  
      // setup clean up function, to be called before exit
-     auto clean_up = [&ctx_http, &ctx_server, &mcp_mgr]() {
+     auto clean_up = [&ctx_http, &ctx_server, &mcp_mgr, &sse_stopping]() {
          SRV_INF("%s: cleaning up before exit...\n", __func__);
          // stop the session GC first, it finalizes live sessions and wakes pending readers
          server_stream_session_manager_stop();

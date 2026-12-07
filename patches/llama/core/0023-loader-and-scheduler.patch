@@ -1,5 +1,5 @@
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index 5fbde71f0..26e03cbe2 100644
+index c596da9582..ae95276938 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
 @@ -83,16 +83,19 @@ extern "C" {
@@ -23,10 +23,10 @@ index 5fbde71f0..26e03cbe2 100644
      GGML_API void ggml_backend_tensor_set_2d(      struct ggml_tensor * tensor, const void * data, size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data);
      GGML_API void ggml_backend_tensor_get_2d(const struct ggml_tensor * tensor,       void * data, size_t offset, size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data);
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 99b48e4ca..4ffa44406 100644
+index 21f86ddecd..cd0ebe68cb 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -484,16 +484,28 @@ void ggml_backend_tensor_set_async(ggml_backend_t backend, struct ggml_tensor *
+@@ -485,16 +485,28 @@ void ggml_backend_tensor_set_async(ggml_backend_t backend, struct ggml_tensor *
      if (backend->iface.set_tensor_async == NULL) {
          ggml_backend_synchronize(backend);
          ggml_backend_tensor_set(tensor, data, offset, size);
@@ -55,7 +55,7 @@ index 99b48e4ca..4ffa44406 100644
  
      if (backend->iface.get_tensor_async == NULL) {
          ggml_backend_synchronize(backend);
-@@ -2230,16 +2242,18 @@ static bool ggml_backend_sched_prefetch_init(ggml_backend_sched_t sched, ggml_ba
+@@ -2292,16 +2304,18 @@ static bool ggml_backend_sched_prefetch_init(ggml_backend_sched_t sched, ggml_ba
                  GGML_LOG_INFO("%s: expert prefetch active: %d slots of %.2f MiB\n",
                          __func__, sched->prefetch_n_slots, size / 1024.0 / 1024.0);
              }
@@ -74,7 +74,7 @@ index 99b48e4ca..4ffa44406 100644
  
  // the routing ids of an expert matmul, read from the source of the split input they come from when they are one,
  // so that reading them does not wait for the split backend
-@@ -2268,16 +2282,19 @@ static void ggml_backend_sched_prefetch_expert(ggml_backend_sched_t sched, struc
+@@ -2330,16 +2344,18 @@ static void ggml_backend_sched_prefetch_expert(ggml_backend_sched_t sched, struc
      for (int i = 0; i < split->n_inputs; i++) {
          if (input_cpy == tensor_copy(split->inputs[i], split->backend_id, sched->cur_copy)) {
              input = split->inputs[i];
@@ -85,7 +85,7 @@ index 99b48e4ca..4ffa44406 100644
          return;
 +    }
 +
-+    ggml_backend_t split_backend = sched->backends[split->backend_id];
+     ggml_backend_t split_backend = sched->backends[split->backend_id];
      const ggml_tensor * ids = node->src[2];
      const int64_t n_expert = input->ne[2];
      const bool compact = tosh_dmoe_compact();
@@ -93,12 +93,11 @@ index 99b48e4ca..4ffa44406 100644
          !ggml_backend_sched_prefetch_init(sched, split_backend, ggml_nbytes(input))) {
          return;
      }
- 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 9a6e7a415..c9a32318e 100644
+index 73294df823..a5cd59a99a 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -3916,32 +3916,50 @@ void ggml_metal_device_read_batch_begin(ggml_metal_device_t dev) {
+@@ -3966,32 +3966,50 @@ void ggml_metal_device_read_batch_begin(ggml_metal_device_t dev) {
      if (dev->props.use_shared_buffers) {
          return;
      }
@@ -150,10 +149,10 @@ index 9a6e7a415..c9a32318e 100644
              (typeof(dev->stage_batch_items[0])) { data, dev->stage_batch_used, size };
          dev->stage_batch_used += size;
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 4a49f265c..07d676470 100644
+index 7ff426a087..4045c6b8f1 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -3449,16 +3449,24 @@ public:
+@@ -3526,16 +3526,24 @@ public:
      llama_io_write_host(
              uint8_t * p, size_t len) : ptr(p), base_ptr(p), buf_size(len) {}
  
@@ -178,7 +177,7 @@ index 4a49f265c..07d676470 100644
          offsets.reserve(winfos.size());
          sizes.reserve(winfos.size());
          data_offsets.reserve(winfos.size());
-@@ -3467,16 +3475,21 @@ public:
+@@ -3544,16 +3552,21 @@ public:
              tensors.push_back(winfo.tensor);
              offsets.push_back(winfo.offset);
              sizes.push_back(winfo.size);
@@ -200,7 +199,7 @@ index 4a49f265c..07d676470 100644
          }
          memcpy(ptr, src, size);
          ptr += size;
-@@ -3509,16 +3522,17 @@ private:
+@@ -3586,16 +3599,17 @@ private:
  
      struct write_info {
          ggml_tensor * tensor;
@@ -218,7 +217,7 @@ index 4a49f265c..07d676470 100644
  
      ~llama_io_read_host() {
          if (rinfos.empty()) {
-@@ -3963,17 +3977,17 @@ size_t llama_context::state_get_size() {
+@@ -4040,17 +4054,17 @@ size_t llama_context::state_get_size() {
          return state_write_data(io);
      } catch (const std::exception & err) {
          LLAMA_LOG_ERROR("%s: error getting state size: %s\n", __func__, err.what());
@@ -237,7 +236,7 @@ index 4a49f265c..07d676470 100644
      }
  }
  
-@@ -4003,17 +4017,17 @@ size_t llama_context::state_seq_get_size(llama_seq_id seq_id, llama_state_seq_fl
+@@ -4080,17 +4094,17 @@ size_t llama_context::state_seq_get_size(llama_seq_id seq_id, llama_state_seq_fl
      }
  }
  
@@ -256,45 +255,11 @@ index 4a49f265c..07d676470 100644
  
          return state_seq_write_data(*io, seq_id, flags);
      } catch (const std::exception & err) {
-diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index b5fb9e17b..d5807a08b 100644
---- a/src/llama-graph.cpp
-+++ b/src/llama-graph.cpp
-@@ -4346,23 +4346,27 @@ llm_graph_input_rs * llm_graph_context::build_rs_inp() const {
- ggml_tensor * llm_graph_context::build_rs(
-         llm_graph_input_rs * inp,
-         ggml_tensor * s,
-             int32_t   state_size,
-             int32_t   n_seqs,
-         const llm_graph_get_rows_fn & get_state_rows) const {
-     const auto * kv_state = inp->mctx;
- 
-+    // the ubatch states keep their own gather: the Metal gated_delta_net reads a single sequence's
-+    // state from the cache only when it is fed by that gather, not by a view of a shared one
-+    const llm_graph_get_rows_fn getter = get_state_rows ? get_state_rows : llm_graph_get_rows_fn(ggml_get_rows);
-+
-     // a custom getter reads the states of the ubatch straight from the cache, so the gather skips the first
-     // state: it still holds the n_rs - n_seqs extra states and copies no state of a single sequence ubatch
--    ggml_tensor * state_copy = get_state_rows ? inp->s_copy_tail : inp->s_copy;
-+    ggml_tensor * state_copy = inp->s_copy_tail;
- 
-     return build_rs(s, state_copy, inp->s_copy_main, state_size, n_seqs,
-                     kv_state->get_n_rs(), kv_state->get_head(), kv_state->get_size(), kv_state->get_rs_z(),
--                    get_state_rows);
-+                    getter);
- }
- 
- void llm_graph_context::build_conv_state_store(
-         llm_graph_input_rs * inp,
-         ggml_tensor * s,
-         ggml_tensor * conv_x,
-             int64_t   n_cols,
-              size_t   offs) const {
 diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
-index 9688a7ed4..78378eed0 100644
+index 5f158b6af8..611b8018fc 100644
 --- a/src/llama-mmap.cpp
 +++ b/src/llama-mmap.cpp
-@@ -903,23 +903,57 @@ struct llama_mmap::impl {
+@@ -901,23 +901,57 @@ struct llama_mmap::impl {
  #endif
  
      void * addr;
@@ -354,10 +319,10 @@ index 9688a7ed4..78378eed0 100644
  // llama_mlock
  
 diff --git a/src/llama-mmap.h b/src/llama-mmap.h
-index 6c6393d57..d28af9a6d 100644
+index 6f2645ead2..2929cce6c4 100644
 --- a/src/llama-mmap.h
 +++ b/src/llama-mmap.h
-@@ -53,21 +53,29 @@ struct llama_mmap {
+@@ -54,21 +54,29 @@ struct llama_mmap {
                 const ranges & lazy_ranges = {});
      ~llama_mmap();
  
@@ -388,10 +353,10 @@ index 6c6393d57..d28af9a6d 100644
      void init(void * ptr);
      void grow_to(size_t target_size);
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index 24df2d223..0be60bf31 100644
+index a2bb1a4b4b..3a566632df 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
-@@ -2095,23 +2095,39 @@ bool llama_model_loader::load_all_data(
+@@ -2186,23 +2186,39 @@ bool llama_model_loader::load_all_data(
      if (validation_failed) {
          throw std::runtime_error("found tensors with invalid data");
      }

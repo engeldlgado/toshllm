@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index a54d31767..2b6b99614 100644
+index 8f1dc19be..79cfe43f7 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -2463,16 +2463,23 @@ void ggml_metal_device_event_synchronize(ggml_metal_device_t dev, ggml_metal_eve
+@@ -2483,16 +2483,23 @@ void ggml_metal_device_event_synchronize(ggml_metal_device_t dev, ggml_metal_eve
  
  
  void ggml_metal_device_get_memory(ggml_metal_device_t dev, size_t * free, size_t * total) {
@@ -24,5 +24,5 @@ index a54d31767..2b6b99614 100644
      }
  }
  
- static bool ggml_metal_supports_mul_mat_src1_prec(const struct ggml_tensor * op, bool has_tensor) {
-     const enum ggml_prec prec = ggml_prec_get_src(op, 1);
+ static bool ggml_metal_supports_mul_mat_src1_prec(const struct ggml_tensor * op, bool has_bfloat) {
+     GGML_ASSERT(op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID);

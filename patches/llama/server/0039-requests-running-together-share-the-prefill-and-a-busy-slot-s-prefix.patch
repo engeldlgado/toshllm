@@ -1,13 +1,13 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 03c25eb01..93997447a 100644
+index 67025d06e..a70a0306a 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -8,16 +8,34 @@
- #include "server-http.h"
+@@ -9,16 +9,34 @@
  #include "server-task.h"
  #include "server-queue.h"
  #include "server-realtime.h"
  #include "server-schema.h"
+ #include "server-slot-sched.h"
  #include "server-stream.h"
  
  #include "build-info.h"
@@ -32,38 +32,42 @@ index 03c25eb01..93997447a 100644
  #include "common.h"
  #include "fit.h"
  #include "llama.h"
+ #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
  #include "log.h"
  #include "sampling.h"
  #include "speculative.h"
  #include "mtmd.h"
- #include "mtmd-helper.h"
-@@ -1889,29 +1907,83 @@ private:
+@@ -1865,16 +1883,18 @@ private:
+         SRV_TRC("%s", "updating prompt cache\n");
  
-             if (update_cache) {
-                 SRV_TRC("%s", "updating prompt cache\n");
+         const int64_t t_start = ggml_time_us();
  
-                 const int64_t t_start = ggml_time_us();
+         slot.prompt_save(*prompt_cache);
  
-                 ret->prompt_save(*prompt_cache);
+         const auto lora = get_task_lora(task);
  
-+                save_busy_prefix(*ret, task);
++        save_busy_prefix(slot, task, lora);
 +
-                 if (!ret->prompt_load(*prompt_cache, task.tokens)) {
-                     ret->prompt_clear();
-                 }
+         if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
+             slot.prompt_clear();
  
-                 prompt_cache->update();
+             // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
+             // the cache entry is kept on failure, so free those slots and retry once
+             if (params_base.kv_unified && params_base.cache_idle_slots) {
+                 cache_idle_slots(slot.id);
  
-                 SRV_TRC("prompt cache update took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
+@@ -1886,16 +1906,73 @@ private:
              }
          }
  
-         return ret;
+         prompt_cache->update();
+ 
+         SRV_TRC("prompt cache update took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
      }
  
 +    // a busy slot may hold a much longer prefix of this prompt, such as the instructions every agent pass starts with:
 +    // copy it to the cache for the load that follows, which keeps only the common prefix
-+    void save_busy_prefix(const server_slot & dst, const server_task & task) {
++    void save_busy_prefix(const server_slot & dst, const server_task & task, const std::vector<common_adapter_lora_info> & lora) {
 +        if (task.tokens.has_mtmd || !prefix_copy()) {
 +            return;
 +        }
@@ -72,8 +76,12 @@ index 03c25eb01..93997447a 100644
 +            ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL ||
 +            ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS || n_swa > 0;
 +
-+        size_t best = dst.prompt.tokens.get_common_prefix(task.tokens);
++        // states made with another lora config are not loaded for this task
++        size_t best = lora_should_clear_cache(dst.prompt.lora, lora) ? 0 : dst.prompt.tokens.get_common_prefix(task.tokens);
 +        for (const auto & st : prompt_cache->states) {
++            if (lora_should_clear_cache(st.prompt.lora, lora)) {
++                continue;
++            }
 +            const size_t lcp = st.prompt.tokens.get_common_prefix(task.tokens);
 +            if (4*lcp >= st.prompt.tokens.size()) {
 +                best = std::max(best, lcp);
@@ -84,7 +92,8 @@ index 03c25eb01..93997447a 100644
 +
 +        const server_slot * src = nullptr;
 +        for (const auto & slot : slots) {
-+            if (&slot == &dst || !slot.is_processing() || slot.prompt.tokens.empty() || slot.prompt.tokens.has_mtmd) {
++            if (&slot == &dst || !slot.is_processing() || slot.prompt.tokens.empty() || slot.prompt.tokens.has_mtmd ||
++                lora_should_clear_cache(slot.prompt.lora, lora)) {
 +                continue;
 +            }
 +            const size_t lcp = slot.prompt.tokens.get_common_prefix(task.tokens);
@@ -121,7 +130,7 @@ index 03c25eb01..93997447a 100644
      bool try_clear_idle_slots() {
          bool res = false;
  
-@@ -4004,29 +4076,56 @@ private:
+@@ -3986,29 +4063,56 @@ private:
  
          // process in chunks of params.n_batch
          int32_t n_batch  = llama_n_batch(ctx_tgt);
@@ -179,7 +188,7 @@ index 03c25eb01..93997447a 100644
                  // check if this is a child slot
                  if (slot.state == SLOT_STATE_WAIT_OTHER) {
                      SLT_DBG(slot, "%s", "waiting for parent slot to complete\n");
-@@ -4496,17 +4595,17 @@ private:
+@@ -4450,17 +4554,17 @@ private:
                      }
  
                      const auto & spans = slot.task->params.message_spans;

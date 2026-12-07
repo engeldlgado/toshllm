@@ -1,31 +1,8 @@
-diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 294a5af6a..e8efd2af2 100644
---- a/ggml/src/ggml-metal/ggml-metal-device.m
-+++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -3583,17 +3583,17 @@ void ggml_metal_buffer_memset_tensor(ggml_metal_buffer_t buf, struct ggml_tensor
-         bid_dst.offs += offset;
- 
-         id<MTLCommandBuffer> cmd_buf = [buf->dev->mtl_queue commandBufferWithUnretainedReferences];
- 
-         {
-             id<MTLBlitCommandEncoder> encoder = [cmd_buf blitCommandEncoder];
- 
-             [encoder fillBuffer:bid_dst.metal
--                          range:NSMakeRange(bid_dst.offs, bid_dst.offs + size)
-+                          range:NSMakeRange(bid_dst.offs, size)
-                           value:value];
- 
-             [encoder endEncoding];
-         }
- 
-         [cmd_buf commit];
-         [cmd_buf waitUntilCompleted];
-     }
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 52df80584..a16bc7b5d 100644
+index e8341ebba..1351f63d0 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -943,19 +943,21 @@ int ggml_metal_op_acc(ggml_metal_op_t ctx, int idx) {
+@@ -948,19 +948,21 @@ int ggml_metal_op_acc(ggml_metal_op_t ctx, int idx) {
              /*.nb3  =*/ nb3,
          };
  
@@ -48,7 +25,7 @@ index 52df80584..a16bc7b5d 100644
          /*.ne00 =*/ ne10,
          /*.ne01 =*/ ne11,
          /*.ne02 =*/ ne12,
-@@ -2770,19 +2772,21 @@ int ggml_metal_op_set(ggml_metal_op_t ctx, int idx) {
+@@ -2806,19 +2808,21 @@ int ggml_metal_op_set(ggml_metal_op_t ctx, int idx) {
              /*.nb3  =*/ nb3,
          };
  

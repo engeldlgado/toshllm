@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 18ab3b48c..dca8445da 100644
+index ea81811aa..08eac1c1b 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1424,16 +1424,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_dense_swi
+@@ -1469,16 +1469,17 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_dense_swi
  
      int16_t nsg = 0;
      int     nr0 = 0;
@@ -20,7 +20,7 @@ index 18ab3b48c..dca8445da 100644
                         TOSH_ENV("TOSH_MV_ROW4_DISABLE") == nullptr && TOSH_ENV("TOSH_MV_ROW8_DISABLE") == nullptr;
      const bool align = props->needs_aligned_loads;
  
-@@ -1459,16 +1460,41 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_dense_swi
+@@ -1504,16 +1505,41 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_dense_swi
          res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
  
          ggml_metal_cv_free(cv);
@@ -63,10 +63,10 @@ index 18ab3b48c..dca8445da 100644
  // TOSH_MV_NC2_PROBE=R opens the untuned widths with R rows, for measuring
  static int nc2_probe() {
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 781512448..7531d7b1f 100644
+index 9420eeb95..6ca1ea0bb 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -173,16 +173,17 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax
+@@ -174,16 +174,17 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_tosh_topk_moe     (ggml_metal_library_t lib);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax_part       (ggml_metal_library_t lib);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax_final      (ggml_metal_library_t lib);
@@ -85,10 +85,10 @@ index 781512448..7531d7b1f 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_moe_reduce        (ggml_metal_library_t lib, int32_t n_expert_used);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin               (ggml_metal_library_t lib, const struct ggml_tensor * op, int32_t n_fuse);
 diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
-index f1b2761fb..a86432926 100644
+index 8f8688898..f2748f98e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-impl.h
 +++ b/ggml/src/ggml-metal/ggml-metal-impl.h
-@@ -702,16 +702,24 @@ typedef struct {
+@@ -725,16 +725,24 @@ typedef struct {
      uint64_t nb11;
      uint64_t nb12;
      int32_t  ne0;
@@ -114,10 +114,10 @@ index f1b2761fb..a86432926 100644
      uint64_t nb2;
      uint64_t nb3;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index a20a17142..52df80584 100644
+index d507b8bee..e8341ebba 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -3759,16 +3759,17 @@ static int ggml_metal_op_mul_mat_swiglu(ggml_metal_op_t ctx, int idx) {
+@@ -3805,16 +3805,17 @@ static int ggml_metal_op_mul_mat_swiglu(ggml_metal_op_t ctx, int idx) {
      const ggml_tensor * x  = gate->src[1];
  
      // the dense kernels copy the 32-lane standalone mat-vecs (q4_K only where those run two groups of
@@ -135,7 +135,7 @@ index a20a17142..52df80584 100644
          ggml_get_op_params_i32(gate, 1) == 0 && ggml_get_op_params_i32(up, 1) == 0 &&
          gate->src[0]->ne[2] == 1 && gate->src[0]->ne[3] == 1 &&
          ggml_is_contiguous(gate->src[0]) && ggml_is_contiguous(up->src[0]) &&
-@@ -3818,16 +3819,19 @@ static int ggml_metal_op_mul_mat_swiglu(ggml_metal_op_t ctx, int idx) {
+@@ -3864,16 +3865,19 @@ static int ggml_metal_op_mul_mat_swiglu(ggml_metal_op_t ctx, int idx) {
      ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(glu),          4);
  
      const int nr0 = pipeline.nr0;
@@ -153,9 +153,9 @@ index a20a17142..52df80584 100644
      return 3;
  }
  
- int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
-     ggml_tensor * op = ctx->node(idx);
-@@ -4126,29 +4130,140 @@ size_t ggml_metal_op_mul_mat_id_extra_tpe(const ggml_tensor * op) {
+ // apply the weight scale of a MUL_MAT or MUL_MAT_ID built by ggml_mul_mat_ext / ggml_mul_mat_id_ext
+ // the matmul kernels write the unscaled result, so this pass runs after them with a barrier
+@@ -4236,29 +4240,140 @@ size_t ggml_metal_op_mul_mat_id_extra_tpe(const ggml_tensor * op) {
  }
  
  size_t ggml_metal_op_mul_mat_id_extra_ids(const ggml_tensor * op) {
@@ -197,7 +197,7 @@ index a20a17142..52df80584 100644
 +
 +    const ggml_tensor * gate_b = glu->src[0];
 +    const ggml_tensor * up_b   = glu->src[1];
-+    if (!((gate_b == a0 && up_b == a1) || (gate_b == a1 && up_b == a0))) {
++    if (!((gate_b == a0 && up_b == a1) || (gate_b == a1 && up_b == a0)) || ggml_metal_mm_scaled(m0) || ggml_metal_mm_scaled(m1)) {
 +        return 0;
 +    }
 +
@@ -284,7 +284,7 @@ index a20a17142..52df80584 100644
 +    return 5;
  }
  
- int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
      ggml_tensor * op = ctx->node(idx);
  
 +    if (const int n_fuse = ggml_metal_op_mul_mat_id_swiglu_oai(ctx, idx)) {
@@ -300,10 +300,10 @@ index a20a17142..52df80584 100644
      GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
      GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index 47b8e4cb2..3a4181d4b 100644
+index 89c9c99ff..210d716f5 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
-@@ -10102,20 +10102,119 @@ template [[host_name("kernel_mul_mv_id_iq3_xxs_f32")]] kernel kernel_mul_mv_id_t
+@@ -10342,20 +10342,119 @@ template [[host_name("kernel_mul_mv_id_iq3_xxs_f32")]] kernel kernel_mul_mv_id_t
  template [[host_name("kernel_mul_mv_id_iq3_s_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq3_s_f32_impl  <N_R0_IQ3_S>>>;
  template [[host_name("kernel_mul_mv_id_iq2_s_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_s_f32_impl  <N_R0_IQ2_S>>>;
  template [[host_name("kernel_mul_mv_id_iq4_nl_f32")]]  kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq4_nl_f32_impl <N_R0_IQ4_NL>>>;
@@ -423,7 +423,7 @@ index 47b8e4cb2..3a4181d4b 100644
          constant ggml_metal_kargs_mul_mv & args,
          device const char * src0g,
          device const char * src0u,
-@@ -10321,29 +10420,97 @@ kernel void kernel_mul_mv_q4_0_swiglu_f32(
+@@ -10561,29 +10660,97 @@ kernel void kernel_mul_mv_q4_0_swiglu_f32(
          device const char * src1,
          device       char * dst,
          uint3  tgpig[[threadgroup_position_in_grid]],
@@ -522,10 +522,10 @@ index 47b8e4cb2..3a4181d4b 100644
          device       char * dst,
          uint3  tgpig,
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index 9e1080b44..b3e92e707 100644
+index f38a13be4..c6a4bfc86 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -13324,17 +13324,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -15923,17 +15923,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                  for (bool b : {false, true}) {
                      if (!use_id && b) {
                          continue;
@@ -543,4 +543,4 @@ index 9e1080b44..b3e92e707 100644
                                  continue;
                              }
                              for (bool with_lane_scale : {false, true}) {
-                                 if (with_lane_scale && type != GGML_TYPE_NVFP4 && type != GGML_TYPE_F8_E4M3) {
+                                 if (with_lane_scale && !ggml_needs_scale(type)) {

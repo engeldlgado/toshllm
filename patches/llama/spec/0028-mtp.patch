@@ -1,14 +1,14 @@
 diff --git a/common/common.h b/common/common.h
-index 82f3da648..31cc73f19 100644
+index 272cbbb58..e2f50e89d 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -412,17 +412,21 @@ struct common_params_speculative {
-         return synth_len != -1.0 || !synth_rates.empty();
-     }
- 
-     uint32_t need_n_rs_seq() const {
-         bool needs_rs_seq = std::any_of(types.begin(), types.end(), [&](auto t) {
-             return t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP || t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3 || t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH || t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK;
+@@ -420,17 +420,21 @@ struct common_params_speculative {
+             return t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP     ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3  ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH  ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK  ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2 ||
+                    t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR;
          });
  
 -        return needs_rs_seq ? draft.n_max : 0u;
@@ -26,7 +26,7 @@ index 82f3da648..31cc73f19 100644
  
      float   eps           = 0;        // epsilon for timesteps
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index 78aa09a9a..c04f45576 100644
+index cc2732c72..3b718b3a0 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
 @@ -6,16 +6,17 @@
@@ -47,12 +47,77 @@ index 78aa09a9a..c04f45576 100644
  #include <map>
  #include <random>
  #include <cinttypes>
-@@ -1566,22 +1567,263 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
-         static const float alpha = getenv("TOSH_DFLASH_EWMA") ? (float) atof(getenv("TOSH_DFLASH_EWMA")) : 0.5f;
-         const float acc = std::min(1.0f, (float) n_accepted / (float) n_last_draft[seq_id]);
-         const float a = acc > acc_ewma[seq_id] ? 0.2f : alpha;  // rise fast, fall at alpha
-         acc_ewma[seq_id] = a * acc_ewma[seq_id] + (1.0f - a) * acc;
-         n_last_draft[seq_id] = 0;
+@@ -1332,17 +1333,16 @@ public:
+ 
+         // build one batch holding every drafting sequence's noise block into a single decode
+         // record where each block starts and its size
+         std::vector<int32_t> i_block_beg(n_seq, -1);
+         std::vector<int32_t> n_block    (n_seq,  0);
+ 
+         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+             auto & dp = dparams[seq_id];
+-            if (!dp.drafting) {
+             if (!dp.drafting || !backoff_allows(seq_id)) {
+                 continue;
+             }
+ 
+             common_sampler_reset(smpls[seq_id].get());
+ 
+             const int32_t n = (int32_t) dp.pos0;
+ 
+@@ -1722,17 +1722,16 @@ struct common_speculative_impl_draft_dflash2 final : public common_speculative_i
+ 
+         // build one batch holding every drafting sequence's noise block into a single decode
+         // record where each block starts and its size
+         std::vector<int32_t> i_block_beg(n_seq, -1);
+         std::vector<int32_t> n_block    (n_seq,  0);
+ 
+         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+             auto & dp = dparams[seq_id];
+-            if (!dp.drafting) {
+             if (!dp.drafting || !backoff_allows(seq_id)) {
+                 continue;
+             }
+ 
+             common_sampler_reset(smpls[seq_id].get());
+ 
+             const int32_t n = (int32_t) dp.pos0;
+ 
+@@ -1903,27 +1902,27 @@ public:
+         batch.clear();
+ 
+         // build one batch holding every drafting sequence's noise block into a single decode
+         // record where each block starts, all blocks have the same size
+         std::vector<int32_t> i_block_beg(n_seq, -1);
+ 
+         for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+             auto & dp = dparams[seq_id];
+-            if (!dp.drafting) {
+             if (!dp.drafting || !backoff_allows(seq_id)) {
+                 continue;
+             }
+ 
+             common_sampler_reset(smpls[seq_id].get());
+ 
+             const int32_t n = (int32_t) dp.pos0;
+ 
+             // the scorer reads a full block
+             i_block_beg[seq_id] = batch.size();
++            n_last_draft[seq_id] = draft_len(dp);
+             for (int32_t i = 0; i < block_size; ++i) {
+                 const int32_t idx = batch.add(i == 0 ? dp.id_last : mask_token_id, n + i, seq_id, false);
+                 // For LiliCorr drafting batch, set state embeddings for use in the associated transformer head.
+                 const llama_pos pos = dp.pos0 - 1;
+                 const size_t slot = (size_t) seq_id * lilicorr_rows + (size_t) pos % lilicorr_rows;
+                 batch.set_embd_state(idx, { lilicorr_embd.data() + slot * (size_t) n_embd_dec, 1, (size_t) n_embd_dec });
+             }
+         }
+@@ -1975,22 +1974,263 @@ public:
+ 
+             if (result.size() < (size_t) params.n_min) {
+                 result.clear();
+             }
+         }
      }
  };
  
@@ -311,7 +376,7 @@ index 78aa09a9a..c04f45576 100644
  
      std::vector<common_params_sampling> smpls_cfg;
  
-@@ -1698,16 +1940,23 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+@@ -2107,16 +2347,23 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
              this->params.n_max = std::min(this->params.n_max, n_mtp_layers);
  
              chain_h.assign(n_seq, {});
@@ -335,7 +400,7 @@ index 78aa09a9a..c04f45576 100644
  
          cold_defer = getenv("TOSH_MTP_COLD_DEFER_DISABLE") == nullptr;
          // 0.65 sat above the acceptance real content reaches, so it backed off where drafting
-@@ -1814,16 +2063,28 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+@@ -2223,16 +2470,28 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
          const int32_t N = (int32_t) prompt.size();
          if (N <= 0) {
              return;
@@ -364,7 +429,7 @@ index 78aa09a9a..c04f45576 100644
                      "process() hook may not have run on every prefill ubatch "
                      "(need_embd / output flag on every prompt position?). "
                      "Drafts may degrade.\n",
-@@ -2022,16 +2283,53 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+@@ -2431,16 +2690,53 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
  
          if ((int) acc_ewma.size() != (int) n_seq) {
              acc_ewma.assign(n_seq, 1.0f);
@@ -418,7 +483,7 @@ index 78aa09a9a..c04f45576 100644
                  continue;
              }
  
-@@ -2192,34 +2490,76 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
+@@ -2601,34 +2897,76 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
          for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
              auto & dp = dparams[seq_id];
              if (!dp.drafting) {
@@ -495,7 +560,7 @@ index 78aa09a9a..c04f45576 100644
          const int32_t i_h = std::min<int32_t>(n_accepted, n_rows - 1);
          if (dev_rows) {
              // process() already fetched the last row
-@@ -2823,19 +3163,23 @@ static uint32_t common_get_enabled_speculative_configs(const std::vector<common_
+@@ -3232,19 +3570,23 @@ static uint32_t common_get_enabled_speculative_configs(const std::vector<common_
      return result;
  }
  
@@ -514,14 +579,14 @@ index 78aa09a9a..c04f45576 100644
 -            case COMMON_SPECULATIVE_TYPE_DRAFT_MTP:
              case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH:
              case COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK:
+             case COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2:
+             case COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR:
                  n_max = std::max(n_max, std::max(0, spec->draft.n_max));
                  break;
              case COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE:
                  n_max = std::max(n_max, (int32_t) spec->ngram_simple.size_m);
-                 break;
-             case COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K:
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index d5807a08b..879fec064 100644
+index 74f419ea2..857b75197 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -1,9 +1,11 @@
@@ -536,7 +601,7 @@ index d5807a08b..879fec064 100644
  #include "llama-model.h"
  #include "llama-tosh-dmoe.h"
  #include "llama-moe-cache.h"
-@@ -1674,16 +1676,44 @@ ggml_tensor * llm_graph_context::build_hadamard_lookup(
+@@ -1881,16 +1883,42 @@ ggml_tensor * llm_graph_context::build_hadamard_lookup(
      // latent rows back to the primal basis: h = s * (H z)
      rows = llama_mul_mat_hadamard(ctx0, rows, it->second.rot);
      if (it->second.signs) {
@@ -547,7 +612,6 @@ index d5807a08b..879fec064 100644
  
 +ggml_tensor * llm_graph_context::build_mtp_head(
 +              ggml_tensor * head_w,
-+              ggml_tensor * head_s,
 +              ggml_tensor * cur) const {
 +    const int64_t n_vocab = head_w->ne[1];
 +    // Qwen 3.x keeps the byte-level BPE ranks of its 151643-token predecessor first; the rows after
@@ -561,7 +625,6 @@ index d5807a08b..879fec064 100644
 +        }
 +        return n_vocab;
 +    }();
-+        return build_lora_mm(head_w, cur, head_s);
 +    }
 +    ggml_tensor * head = ggml_mul_mat(ctx0, ggml_view_2d(ctx0, head_w, head_w->ne[0], rows, head_w->nb[1], 0), cur);
 +    head = ggml_pad(ctx0, head, (int) (tail - rows), 0, 0, 0);
@@ -581,7 +644,7 @@ index d5807a08b..879fec064 100644
      if (rp.type & GGML_ROPE_TYPE_MROPE) {
          int sections[GGML_MROPE_SECTIONS];
          std::copy(hparams.rope_sections.begin(), hparams.rope_sections.end(), sections);
-@@ -3399,16 +3429,17 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3583,16 +3611,17 @@ ggml_tensor * llm_graph_context::build_attn_mha(
              }
          }
  
@@ -593,13 +656,13 @@ index d5807a08b..879fec064 100644
 +
          // for MLA with the absorption optimization, we need to "decompress" from MQA back to MHA
          if (v_mla) {
-             kqv = ggml_mul_mat(ctx0, v_mla, kqv);
+             kqv = build_lora_mm(v_mla, kqv);
              cb(kqv, "kqv_mla", il);
          }
  
          cur = ggml_permute(ctx0, kqv, 0, 2, 1, 3);
  
-@@ -3666,16 +3697,83 @@ ggml_tensor * llm_graph_context::build_attn(
+@@ -3819,16 +3848,83 @@ ggml_tensor * llm_graph_context::build_attn(
  
      if (wo_b) {
          cur = ggml_add(ctx0, cur, wo_b);
@@ -684,7 +747,7 @@ index d5807a08b..879fec064 100644
      const llama_kv_cache_context * mctx_cur) {
  
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index d34711d7e..8e97fc139 100644
+index b7ab24f8b..6c8f07962 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
 @@ -17,16 +17,17 @@
@@ -703,33 +766,32 @@ index d34711d7e..8e97fc139 100644
  struct llama_hadamard;
  
  class llama_moe_cache;
+ struct llama_weight_scales;
  
- struct llama_memory_context_i;
-@@ -1142,16 +1143,23 @@ struct llm_graph_context {
-               const llama_hadamard_rotations * inverses = nullptr) const;
+@@ -1230,16 +1231,22 @@ struct llm_graph_context {
+     ggml_tensor * get_weight_scale(const ggml_tensor * w) const;
+     ggml_tensor * get_input_scale(const ggml_tensor * w) const;
  
-     // do mat_mul, while optionally apply lora and per-tensor scale
+     // do mat_mul, while optionally apply lora and the weight scale
      ggml_tensor * build_lora_mm(
                ggml_tensor * w,
-               ggml_tensor * cur,
-               ggml_tensor * w_s = nullptr) const;
+               ggml_tensor * cur) const;
  
 +    // logits of a draft head over the frequent prefix of a large vocabulary plus the control
 +    // tokens at its end; the rest stay 0, which a top candidate always beats
 +    ggml_tensor * build_mtp_head(
 +              ggml_tensor * head_w,
-+              ggml_tensor * head_s,
 +              ggml_tensor * cur) const;
 +
-     // do mat_mul_id, while optionally apply lora and per-expert scale
-     // if slots is set, the experts are selected by slots instead of ids, from the MoE cache if cached (see build_moe_cache_slots)
+     // do mat_mul_id, while optionally apply lora and the weight scale
+     // if slots is set, the experts are selected by slots instead of ids, from the MoE cache if cached (see llama_moe_cache::build_lookup)
+     // scaled = false leaves the weight scales to the caller (mixed MoE execution applies them by expert id)
      ggml_tensor * build_lora_mm_id(
                ggml_tensor * w,   // ggml_tensor * as
                ggml_tensor * cur, // ggml_tensor * b
                ggml_tensor * ids,
-               ggml_tensor * w_s    = nullptr,
                ggml_tensor * slots  = nullptr,
-@@ -1344,16 +1352,32 @@ struct llm_graph_context {
+@@ -1415,16 +1422,32 @@ struct llm_graph_context {
              ggml_tensor * k_cur, // [n_embd_head_k, n_head_k, n_tokens]
              ggml_tensor * v_cur, // [n_embd_head_v, n_head_v, n_tokens]
              ggml_tensor * kq_b,
@@ -760,13 +822,13 @@ index d34711d7e..8e97fc139 100644
              llm_graph_input_attn_k * inp,
              ggml_tensor * wo,
              ggml_tensor * wo_b,
-             ggml_tensor * wo_s,
              ggml_tensor * q_cur, // [n_embd_head_q, n_head_q, n_tokens]
+             ggml_tensor * k_cur, // [n_embd_head_k, n_head_k, n_tokens]
 diff --git a/src/models/cohere2moe.cpp b/src/models/cohere2moe.cpp
-index 52b959672..1918a56ca 100644
+index 70a1418cb..50759acc2 100644
 --- a/src/models/cohere2moe.cpp
 +++ b/src/models/cohere2moe.cpp
-@@ -317,18 +317,20 @@ llama_model_cohere2moe::graph_mtp::graph_mtp(const llm_graph_params & params) :
+@@ -314,18 +314,20 @@ llama_model_cohere2moe::graph_mtp::graph_mtp(const llm_graph_params & params) :
      cb(tok_embd, "mtp_tok_embd", il);
  
      inp->h = build_inp_embd_state(inp.get(), hparams.n_embd);
@@ -788,7 +850,7 @@ index 52b959672..1918a56ca 100644
      ggml_tensor * e_norm = build_norm(tok_embd, layer.nextn.enorm, nullptr, cohere2moe_norm_type, il);
      cb(e_norm, "mtp_enorm", il);
  
-@@ -347,16 +349,21 @@ llama_model_cohere2moe::graph_mtp::graph_mtp(const llm_graph_params & params) :
+@@ -344,16 +346,21 @@ llama_model_cohere2moe::graph_mtp::graph_mtp(const llm_graph_params & params) :
      auto [Qcur, Kcur, Vcur] = build_qkv(layer, cur, n_embd_head, n_head, n_head_kv, il);
      Qcur = build_rope(Qcur, inp_pos, il);
      Kcur = build_rope(Kcur, inp_pos, il);
@@ -803,7 +865,7 @@ index 52b959672..1918a56ca 100644
 +    }
 +
      cur = build_attn(inp_attn,
-             layer.wo, layer.wo_b, layer.wo_s,
+             layer.wo, layer.wo_b,
              Qcur, Kcur, Vcur, nullptr, nullptr, nullptr,
              1.0f / sqrtf(float(n_embd_head)), il);
      cb(cur, "mtp_attn_out", il);
@@ -811,10 +873,10 @@ index 52b959672..1918a56ca 100644
      ggml_tensor * attn_out = cur;
  
 diff --git a/src/models/hy-v3.cpp b/src/models/hy-v3.cpp
-index c47c373f8..dc324cb1d 100644
+index 482567746..937a5da2e 100644
 --- a/src/models/hy-v3.cpp
 +++ b/src/models/hy-v3.cpp
-@@ -251,18 +251,20 @@ llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
+@@ -248,18 +248,20 @@ llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
      ggml_tensor * tok_embd_w = layer.nextn.embed_tokens ? layer.nextn.embed_tokens : model.tok_embd;
  
      ggml_tensor * h_input  = inp->h;
@@ -836,7 +898,7 @@ index c47c373f8..dc324cb1d 100644
      ggml_tensor * e_norm = build_norm(tok_embd, layer.nextn.enorm, nullptr, LLM_NORM_RMS, il);
      cb(e_norm, "mtp_enorm", il);
  
-@@ -283,16 +285,21 @@ llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
+@@ -280,16 +282,21 @@ llama_model_hy_v3::graph_mtp::graph_mtp(const llm_graph_params & params)
          auto [Qcur, Kcur, Vcur] = build_qkv(layer, cur, n_embd_head, n_head, n_head_kv, il);
  
          Qcur = build_norm(Qcur, layer.attn_q_norm, nullptr, LLM_NORM_RMS, il);
@@ -853,16 +915,16 @@ index c47c373f8..dc324cb1d 100644
          const float kq_scale = 1.0f / sqrtf(float(n_embd_head));
  
          cur = build_attn(inp_attn,
-                 layer.wo, layer.wo_b, layer.wo_s,
+                 layer.wo, layer.wo_b,
                  Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
          cb(cur, "mtp_attn_out", il);
      }
  
 diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
-index 459fc137b..975432de5 100644
+index f079b5a0d..7339dc8aa 100644
 --- a/src/models/qwen35.cpp
 +++ b/src/models/qwen35.cpp
-@@ -568,18 +568,20 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
+@@ -579,18 +579,20 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
      cb(tok_embd, "mtp_tok_embd", il);
  
      inp->h = build_inp_embd_state(inp.get(), hparams.n_embd);
@@ -884,7 +946,7 @@ index 459fc137b..975432de5 100644
  
      ggml_tensor * e_norm = build_norm(tok_embd, layer.nextn.enorm, nullptr, LLM_NORM_RMS, il);
      cb(e_norm, "mtp_enorm", il);
-@@ -623,16 +625,21 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
+@@ -634,16 +636,21 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
      cb(Kcur, "mtp_Kcur_normed", il);
  
      Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
@@ -902,29 +964,35 @@ index 459fc137b..975432de5 100644
              ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
  
      cur = build_attn(inp_attn,
-             nullptr, nullptr, nullptr,
+             nullptr, nullptr,
              Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
      cb(cur, "mtp_attn_pregate", il);
  
-@@ -668,13 +675,12 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
-     res->t_h_nextn = cur;
- 
+@@ -681,17 +688,18 @@ llama_model_qwen35::graph_mtp::graph_mtp(const llm_graph_params & params)
      cur = ggml_get_rows(ctx0, cur, inp_out_ids);
      cb(cur, "mtp_shared_head_norm", -1);
  
      ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
-     ggml_tensor * head_s = layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : model.output_s;
      GGML_ASSERT(head_w && "QWEN35 MTP: missing LM head (nextn.shared_head_head or model.output)");
--    cur = build_lora_mm(head_w, cur, head_s);
+     if (model.d2t) {
+         GGML_ASSERT(head_w->ne[1] == model.d2t->ne[0] && "QWEN MTP: selected LM head output dimension must match d2t draft vocabulary size");
+     }
+-    cur = build_lora_mm(head_w, cur);
++    // a d2t head is already trimmed to the draft vocabulary
++    cur = model.d2t ? build_lora_mm(head_w, cur) : build_mtp_head(model, head_w, cur);
      cb(cur, "result_output", -1);
  
-     res->t_logits = cur;
- }
+     if (model.d2t) {
+         const int64_t n_draft_vocab = cur->ne[0];
+         const int64_t n_outputs     = cur->ne[1];
+         const int64_t n_vocab_full  = (int64_t) model.vocab.n_tokens();
+ 
+         ggml_tensor * logits = ggml_fill(ctx0,
 diff --git a/src/models/qwen35moe.cpp b/src/models/qwen35moe.cpp
-index 7aa9c897d..3683ec818 100644
+index 33df61a52..24280ac92 100644
 --- a/src/models/qwen35moe.cpp
 +++ b/src/models/qwen35moe.cpp
-@@ -572,18 +572,20 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
+@@ -578,18 +578,20 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
      cb(tok_embd, "mtp_tok_embd", il);
  
      inp->h = build_inp_embd_state(inp.get(), hparams.n_embd);
@@ -946,7 +1014,7 @@ index 7aa9c897d..3683ec818 100644
  
      ggml_tensor * e_norm = build_norm(tok_embd, layer.nextn.enorm, nullptr, LLM_NORM_RMS, il);
      cb(e_norm, "mtp_enorm", il);
-@@ -627,16 +629,21 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
+@@ -633,16 +635,21 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
      cb(Kcur, "mtp_Kcur_normed", il);
  
      Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
@@ -964,26 +1032,32 @@ index 7aa9c897d..3683ec818 100644
              ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
  
      cur = build_attn(inp_attn,
-             nullptr, nullptr, nullptr,
+             nullptr, nullptr,
              Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
      cb(cur, "mtp_attn_pregate", il);
  
-@@ -705,13 +712,12 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
-     res->t_h_nextn= cur;
- 
+@@ -710,17 +717,18 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
      cur = ggml_get_rows(ctx0, cur, inp_out_ids);
      cb(cur, "mtp_shared_head_norm", -1);
  
      ggml_tensor * head_w = layer.nextn.shared_head_head ? layer.nextn.shared_head_head : model.output;
-     ggml_tensor * head_s = layer.nextn.shared_head_head ? layer.nextn.shared_head_head_s : model.output_s;
      GGML_ASSERT(head_w && "QWEN35MOE MTP: missing LM head (nextn.shared_head_head or model.output)");
--    cur = build_lora_mm(head_w, cur, head_s);
+     if (model.d2t) {
+         GGML_ASSERT(head_w->ne[1] == model.d2t->ne[0] && "QWEN MTP: selected LM head output dimension must match d2t draft vocabulary size");
+     }
+-    cur = build_lora_mm(head_w, cur);
++    // a d2t head is already trimmed to the draft vocabulary
++    cur = model.d2t ? build_lora_mm(head_w, cur) : build_mtp_head(model, head_w, cur);
      cb(cur, "result_output", -1);
  
-     res->t_logits = cur;
- }
+     if (model.d2t) {
+         const int64_t n_draft_vocab = cur->ne[0];
+         const int64_t n_outputs     = cur->ne[1];
+         const int64_t n_vocab_full  = (int64_t) model.vocab.n_tokens();
+ 
+         ggml_tensor * logits = ggml_fill(ctx0,
 diff --git a/src/models/step35.cpp b/src/models/step35.cpp
-index 5bed70163..ba90eaedd 100644
+index b2692d6a7..a654260ee 100644
 --- a/src/models/step35.cpp
 +++ b/src/models/step35.cpp
 @@ -432,16 +432,21 @@ llama_model_step35::graph_mtp::graph_mtp(const llm_graph_params & params)
@@ -1002,7 +1076,7 @@ index 5bed70163..ba90eaedd 100644
 +
      const float kq_scale = 1.0f / sqrtf(float(n_embd_head_k));
      ggml_tensor * attn_out = build_attn(inp_attn,
-             nullptr, nullptr, nullptr,
+             nullptr, nullptr,
              Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
      cb(attn_out, "mtp_attn_out", il);
  

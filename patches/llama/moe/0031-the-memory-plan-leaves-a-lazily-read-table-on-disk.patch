@@ -1,5 +1,5 @@
 diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
-index 2cf60106e..1cecb7b09 100644
+index a4999a146..9360fdf17 100644
 --- a/common/tosh-plan.cpp
 +++ b/common/tosh-plan.cpp
 @@ -51,16 +51,17 @@ struct moe_info {
@@ -59,7 +59,7 @@ index 2cf60106e..1cecb7b09 100644
              mi.bank_mib += mib;
              mi.max_tensor_mib = std::max(mi.max_tensor_mib, mib);
              const int il = std::stoi(m[1]);
-             if (il >= 0 && il < (int) layer_mib.size()) layer_mib[il] += mib;
+         }
 @@ -411,16 +418,18 @@ static std::string plan_product_json(const tosh_plan & p) {
                         bytes(p.effective_mib), bytes(p.lockable_mib), bytes(p.swap_used_mib), bytes(p.compressed_mib));
      o += string_format(", \"projected_rss_bytes\": %lld, \"projected_vram_bytes\": %lld, \"vram_total_bytes\": %lld, \"vram_free_bytes\": %lld, \"prompt_cache_bytes\": %lld, \"context_checkpoints\": %d, \"checkpoint_bytes\": %lld}",

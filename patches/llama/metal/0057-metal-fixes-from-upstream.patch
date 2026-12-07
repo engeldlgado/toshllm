@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
-index b116681f4..f125e8592 100644
+index 6c466b664..759618336 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mm.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
-@@ -1112,17 +1112,21 @@ kernel void kernel_mul_mm_id(
+@@ -1109,16 +1109,22 @@ kernel void kernel_mul_mm_id(
          for (short j = vsg; j < 32 && j + 32*p < nr1; j += 4) {
              const int id = ids_i32[im*args.ne21 + r1 + 32*p + j];
  
@@ -13,10 +13,10 @@ index b116681f4..f125e8592 100644
  
 +            device float  * D  = (device float  *) dst + r0 + (int64_t) ide*args.ne0 + (int64_t) idt*args.ne1*args.ne0;
 +            device float4 * D4 = (device float4 *) D;
- 
++
 +            threadgroup float  * C  = (threadgroup float  *) shmem + j*NR0;
 +            threadgroup float4 * C4 = (threadgroup float4 *) C;
- 
++
              int i = lane;
              for (; i < nr0/4; i += 32) {
                  *(D4 + i) = *(C4 + i) * s1_scale;
@@ -24,6 +24,7 @@ index b116681f4..f125e8592 100644
  
              i = (4*(nr0/4)) + lane;
              for (; i < nr0; i += 32) {
+                 *(D + i) = *(C + i) * s1_scale;
 diff --git a/ggml/src/ggml-metal/kernels/mul_mm_w64.metal b/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
 index 7db8d9fd4..3251bb605 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
@@ -46,26 +47,3 @@ index 7db8d9fd4..3251bb605 100644
              int i = lane;
              for (; i < nr0/4; i += 64) {
                  *(D4 + i) = *(C4 + i);
-diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index 23ca83e65..47b8e4cb2 100644
---- a/ggml/src/ggml-metal/kernels/mul_mv.metal
-+++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
-@@ -397,17 +397,17 @@ void mul_vec_q_n_f32_impl(
-         FOR_UNROLL (short row = 0; row < NR0; row++) {
-             sumf[row] += block_q_n_dot_y(ax[row] + ib, sumy[0] + sumy[1], yl, il);
-         }
- 
-         yb += QK4_0 * NQ;
-         //yb += NSG*NQ*QK4_0;
-     }
- 
--    device float * dst_f32 = (device float *) dst + im*args.ne0*args.ne1 + r1*args.ne0;
-+    device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
- 
-     //helper_mv_reduce_and_write<NR0>(dst_f32, sumf, r0, args.ne01, tiisg, sgitg, shmem);
- 
-     for (int row = 0; row < NR0; ++row) {
-         const float tot = simd_sum(sumf[row]);
- 
-         if (tiisg == 0 && r0 + row < args.ne01) {
-             dst_f32[r0 + row] = tot;

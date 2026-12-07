@@ -1,172 +1,144 @@
-diff --git a/tools/ui/src/app.css b/tools/ui/src/app.css
-index 7a92c0ba0..de1d4c4dc 100644
---- a/tools/ui/src/app.css
-+++ b/tools/ui/src/app.css
-@@ -180,16 +180,136 @@
- 	--sidebar-accent: oklch(0.269 0 0);
- 	--sidebar-accent-foreground: oklch(0.985 0 0);
- 	--sidebar-border: oklch(1 0 0 / 10%);
- 	--sidebar-ring: oklch(0.556 0 0);
- 	--code-background: oklch(0.225 0 0);
- 	--code-foreground: oklch(0.875 0 0);
+diff --git a/ui/apps/chat/src/app.css b/ui/apps/chat/src/app.css
+index 911a7ffd9..030fd0704 100644
+--- a/ui/apps/chat/src/app.css
++++ b/ui/apps/chat/src/app.css
+@@ -91,16 +91,98 @@
+ 		--chat-form-padding-top: 6rem;
+ 	}
  }
  
+ .dark {
+ 	--chat-form-sheet-fill: color-mix(in oklab, var(--surface-muted) 75%, var(--surface-page));
+ }
+ 
++/* palettes over the light or dark theme that applyTheme() sets with them (lib/utils/theme.ts); the
++   derived tokens of Llama UI's semantic tier follow these picks */
 +:root[data-color-theme='sepia'] {
-+	--background: #f7f1e6;
-+	--foreground: #3d3024;
-+	--card: #fffaf1;
-+	--popover: #fffaf1;
-+	--primary: #86552c;
-+	--primary-foreground: #ffffff;
-+	--secondary: #ede1cf;
-+	--muted: #efe6d8;
-+	--muted-foreground: #77634e;
-+	--accent: #e8dac4;
-+	--border: #d4c2a8;
-+	--input: #d4c2a8;
-+	--ring: #986335;
-+	--sidebar: #eee3d1;
-+	--sidebar-accent: #e1d1b9;
-+	--code-background: #f0e6d7;
-+	--code-foreground: #493626;
-+	--card-foreground: #3d3024;
-+	--popover-foreground: #3d3024;
-+	--secondary-foreground: #3d3024;
-+	--accent-foreground: #3d3024;
-+	--sidebar-foreground: #3d3024;
-+	--sidebar-accent-foreground: #3d3024;
-+	--sidebar-primary: #86552c;
-+	--sidebar-primary-foreground: #ffffff;
-+	--sidebar-border: #d4c2a8;
-+	--sidebar-ring: #986335;
++	--surface-page: #f7f1e6;
++	--surface-muted: #efe6d8;
++	--surface-emphasis: #ede1cf;
++	--surface-selected: #e8dac4;
++	--surface-raised: #fffaf1;
++	--surface-lifted: #fffaf1;
++	--surface-pressed: #fffaf1;
++	--surface-glass: color-mix(in oklch, #fffaf1 80%, transparent);
++	--field-background: #fffaf1;
++	--surface-code: #f0e6d7;
++	--fg-default: #3d3024;
++	--fg-muted: #77634e;
++	--fg-on-action: #ffffff;
++	--fg-code: #493626;
++	--line-default: #d4c2a8;
++	--line-field: #d4c2a8;
++	--line-focus: #986335;
++	--action-primary: #86552c;
 +}
 +
 +:root[data-color-theme='ocean'] {
-+	--background: #101e2e;
-+	--foreground: #e1edf7;
-+	--card: #172a3e;
-+	--popover: #172a3e;
-+	--primary: #7cc9ef;
-+	--primary-foreground: #102332;
-+	--secondary: #223b53;
-+	--muted: #1d3349;
-+	--muted-foreground: #a0b8cd;
-+	--accent: #294962;
-+	--border: #3b566e;
-+	--input: #3b566e;
-+	--ring: #7cc9ef;
-+	--sidebar: #142639;
-+	--sidebar-accent: #233e57;
-+	--code-background: #192d42;
-+	--code-foreground: #d1e5f5;
-+	--card-foreground: #e1edf7;
-+	--popover-foreground: #e1edf7;
-+	--secondary-foreground: #e1edf7;
-+	--accent-foreground: #e1edf7;
-+	--sidebar-foreground: #e1edf7;
-+	--sidebar-accent-foreground: #e1edf7;
-+	--sidebar-primary: #7cc9ef;
-+	--sidebar-primary-foreground: #102332;
-+	--sidebar-border: #3b566e;
-+	--sidebar-ring: #7cc9ef;
++	--surface-page: #101e2e;
++	--surface-muted: #1d3349;
++	--surface-emphasis: #223b53;
++	--surface-selected: #294962;
++	--surface-raised: #172a3e;
++	--surface-lifted: color-mix(in oklch, #294962 80%, transparent);
++	--surface-glass: color-mix(in oklch, #1d3349 75%, transparent);
++	--surface-code: #192d42;
++	--fg-default: #e1edf7;
++	--fg-muted: #a0b8cd;
++	--fg-on-action: #102332;
++	--fg-code: #d1e5f5;
++	--line-default: #3b566e;
++	--line-field: #3b566e;
++	--line-focus: #7cc9ef;
++	--action-primary: #7cc9ef;
 +}
 +
 +:root[data-color-theme='forest'] {
-+	--background: #14231d;
-+	--foreground: #e4eee5;
-+	--card: #1b3026;
-+	--popover: #1b3026;
-+	--primary: #9bcf9e;
-+	--primary-foreground: #15271b;
-+	--secondary: #2b4435;
-+	--muted: #243c2e;
-+	--muted-foreground: #a4bda8;
-+	--accent: #34533f;
-+	--border: #46634e;
-+	--input: #46634e;
-+	--ring: #9bcf9e;
-+	--sidebar: #192c22;
-+	--sidebar-accent: #2b4735;
-+	--code-background: #1d3327;
-+	--code-foreground: #d2e5d4;
-+	--card-foreground: #e4eee5;
-+	--popover-foreground: #e4eee5;
-+	--secondary-foreground: #e4eee5;
-+	--accent-foreground: #e4eee5;
-+	--sidebar-foreground: #e4eee5;
-+	--sidebar-accent-foreground: #e4eee5;
-+	--sidebar-primary: #9bcf9e;
-+	--sidebar-primary-foreground: #15271b;
-+	--sidebar-border: #46634e;
-+	--sidebar-ring: #9bcf9e;
++	--surface-page: #14231d;
++	--surface-muted: #243c2e;
++	--surface-emphasis: #2b4435;
++	--surface-selected: #34533f;
++	--surface-raised: #1b3026;
++	--surface-lifted: color-mix(in oklch, #34533f 80%, transparent);
++	--surface-glass: color-mix(in oklch, #243c2e 75%, transparent);
++	--surface-code: #1d3327;
++	--fg-default: #e4eee5;
++	--fg-muted: #a4bda8;
++	--fg-on-action: #15271b;
++	--fg-code: #d2e5d4;
++	--line-default: #46634e;
++	--line-field: #46634e;
++	--line-focus: #9bcf9e;
++	--action-primary: #9bcf9e;
 +}
 +
 +:root[data-color-theme='lavender'] {
-+	--background: #f5f1fb;
-+	--foreground: #342b45;
-+	--card: #fdfaff;
-+	--popover: #fdfaff;
-+	--primary: #7752a3;
-+	--primary-foreground: #ffffff;
-+	--secondary: #e9dff3;
-+	--muted: #ece5f4;
-+	--muted-foreground: #725e84;
-+	--accent: #e1d2ee;
-+	--border: #cec0df;
-+	--input: #cec0df;
-+	--ring: #8863b2;
-+	--sidebar: #ece3f5;
-+	--sidebar-accent: #dfd0ed;
-+	--code-background: #eee6f6;
-+	--code-foreground: #49345f;
-+	--card-foreground: #342b45;
-+	--popover-foreground: #342b45;
-+	--secondary-foreground: #342b45;
-+	--accent-foreground: #342b45;
-+	--sidebar-foreground: #342b45;
-+	--sidebar-accent-foreground: #342b45;
-+	--sidebar-primary: #7752a3;
-+	--sidebar-primary-foreground: #ffffff;
-+	--sidebar-border: #cec0df;
-+	--sidebar-ring: #8863b2;
++	--surface-page: #f5f1fb;
++	--surface-muted: #ece5f4;
++	--surface-emphasis: #e9dff3;
++	--surface-selected: #e1d2ee;
++	--surface-raised: #fdfaff;
++	--surface-lifted: #fdfaff;
++	--surface-pressed: #fdfaff;
++	--surface-glass: color-mix(in oklch, #fdfaff 80%, transparent);
++	--field-background: #fdfaff;
++	--surface-code: #eee6f6;
++	--fg-default: #342b45;
++	--fg-muted: #725e84;
++	--fg-on-action: #ffffff;
++	--fg-code: #49345f;
++	--line-default: #cec0df;
++	--line-field: #cec0df;
++	--line-focus: #8863b2;
++	--action-primary: #7752a3;
 +}
 +
- @theme inline {
- 	--radius-sm: calc(var(--radius) - 4px);
- 	--radius-md: calc(var(--radius) - 2px);
- 	--radius-lg: var(--radius);
- 	--radius-xl: calc(var(--radius) + 4px);
- 	--color-background: var(--background);
- 	--color-foreground: var(--foreground);
- 	--color-card: var(--card);
-diff --git a/tools/ui/src/lib/components/app/settings/SettingsChat/SettingsChat.svelte b/tools/ui/src/lib/components/app/settings/SettingsChat/SettingsChat.svelte
-index 6993e7873..5fc4e508a 100644
---- a/tools/ui/src/lib/components/app/settings/SettingsChat/SettingsChat.svelte
-+++ b/tools/ui/src/lib/components/app/settings/SettingsChat/SettingsChat.svelte
-@@ -12,20 +12,20 @@
- 	import { Button } from '$lib/components/ui/button';
- 	import {
- 		NUMERIC_FIELDS,
- 		POSITIVE_INTEGER_FIELDS,
- 		SETTINGS_CHAT_SECTIONS,
- 		SETTINGS_KEYS,
- 		SETTINGS_SECTION_SLUGS
- 	} from '$lib/constants';
--	import { ColorMode } from '$lib/enums/ui.enums';
- 	import { modelsStore, serverStore, settingsStore } from '$lib/stores';
- 	import type { SettingsSection, SettingsSectionTitle } from '$lib/types';
--	import { setMode } from 'mode-watcher';
-+	import { applyTheme } from '$lib/utils/theme';
-+	import { onDestroy } from 'svelte';
- 	import { fade } from 'svelte/transition';
- 	interface Props {
- 		initialSection?: string;
- 		/** Where the phone's section tabs pin, see SettingsChatMobileHeader */
- 		mobileHeaderClass?: string;
- 		onSectionChange?: (section: SettingsSectionTitle) => void;
- 		onClose?: () => void;
+ @layer base {
+ 	/* over the theme's page background: it blends into the sidebar tint as the phone sidebar opens */
+ 	body {
+ 		@apply bg-(--sidebar-reveal-bg);
+ 		scrollbar-width: thin;
+ 		scrollbar-gutter: stable;
  	}
-@@ -76,34 +76,36 @@
+ 
+diff --git a/ui/apps/chat/src/lib/components/app/settings/SettingsChat/SettingsChat.svelte b/ui/apps/chat/src/lib/components/app/settings/SettingsChat/SettingsChat.svelte
+index 79b308884..b735d9c66 100644
+--- a/ui/apps/chat/src/lib/components/app/settings/SettingsChat/SettingsChat.svelte
++++ b/ui/apps/chat/src/lib/components/app/settings/SettingsChat/SettingsChat.svelte
+@@ -29,30 +29,29 @@
+ 		SETTINGS_KEYS,
+ 		SETTINGS_SEARCH_TEXT,
+ 		SETTINGS_SECTION_SLUGS,
+ 		SETTINGS_SECTION_TITLES,
+ 		settingsAdvancedSections,
+ 		settingsChatSections
+ 	} from '#lib/constants/index.ts';
+ 	import { SettingsFieldType } from '#lib/enums/settings.enums.ts';
+-	import { ColorMode } from '#lib/enums/ui.enums.ts';
+ 	import { useSettingsForm } from '#lib/hooks/use-settings-form.svelte.ts';
+ 	import { agenticMode } from '#lib/stores/agentic-mode.svelte.ts';
+ 	import {
+ 		deviceStore,
+ 		modelsStore,
+ 		serverStore,
+ 		settingsStore,
+ 		toolsStore
+ 	} from '#lib/stores/index.ts';
+ 	import type { SettingsSection, SettingsSectionTitle } from '#lib/types/index.ts';
+ 	import { isSettingShownOn, revealSetting } from '#lib/utils/index.ts';
+-	import { setMode } from 'mode-watcher';
+-	import { tick, untrack } from 'svelte';
++	import { applyTheme } from '#lib/utils/theme.ts';
++	import { onDestroy, tick, untrack } from 'svelte';
+ 	import { fade } from 'svelte/transition';
+ 
+ 	const TEXT = {
+ 		BACK: 'Back to settings',
+ 		FEATURES: 'Features',
+ 		SYSTEM_MESSAGE: 'System message'
+ 	} as const;
+ 
+@@ -252,19 +251,21 @@
  			void modelsStore
  				.fetch()
  				.then(() => modelsStore.fetchRouterModels())
@@ -185,16 +157,19 @@ index 6993e7873..5fc4e508a 100644
  
  	function handleConfigChange(key: string, value: string | boolean) {
  		localConfig[key] = value;
+ 	}
  
- 		// discover needs the hub metadata reads: checking it turns the hub on,
- 		// unchecking it turns the hub back off, so the checkbox never lies
- 		if (key === SETTINGS_KEYS.ENABLE_DISCOVER_MODELS) {
- 			localConfig[SETTINGS_KEYS.USE_HUGGING_FACE_HUB] = value === true;
- 		}
+ 	/** The keys the form changed since it last read the config. */
+ 	function changedKeys(): string[] {
+@@ -278,17 +279,17 @@
+ 	/** Reads the config afresh into the form. */
+ 	function readConfig() {
+ 		baseline = { ...settingsStore.config };
+ 		localConfig = { ...baseline };
  	}
  
  	function handleReset() {
- 		localConfig = { ...settingsStore.config };
+ 		readConfig();
 -		setMode(localConfig.theme as ColorMode);
 +		applyTheme(localConfig.theme);
  		mobileHeader?.updateCarousel();
@@ -205,59 +180,60 @@ index 6993e7873..5fc4e508a 100644
  			localConfig.customJson &&
  			typeof localConfig.customJson === 'string' &&
  			localConfig.customJson.trim()
-@@ -145,16 +147,17 @@
- 		}
+@@ -333,16 +334,17 @@
  
  		settingsStore.updateMultipleConfig(processedConfig);
+ 		readConfig();
  		onClose?.();
  	}
  
  	export function reset() {
- 		localConfig = { ...settingsStore.config };
+ 		readConfig();
 +		applyTheme(localConfig.theme);
  	}
  </script>
  
- <div in:fade={{ duration: 150 }} class="mx-auto flex h-full w-full flex-col">
+ <div in:fade={{ duration: FADE_MS }} class="mx-auto flex size-full flex-col">
  	<div class="flex flex-1 flex-col md:flex-row md:gap-4">
  		<SettingsChatDesktopSidebar
- 			isActive={(section: SettingsSection) => section.slug === activeSlug}
- 			onSectionChange={handleSectionChange}
-diff --git a/tools/ui/src/lib/constants/settings.constants.ts b/tools/ui/src/lib/constants/settings.constants.ts
-index 9fd0832e1..0dbd56a3a 100644
---- a/tools/ui/src/lib/constants/settings.constants.ts
-+++ b/tools/ui/src/lib/constants/settings.constants.ts
-@@ -2,24 +2,28 @@ import { DEFAULT_AGENTIC_CONFIG } from './agentic.constants';
- import { CLI_FLAGS } from './cli-flags.constants';
- import { COMPACTION } from './compaction.constants';
- import { DEFAULT_MCP_CONFIG } from './mcp.constants';
- import { SETTINGS_KEYS } from './settings-keys.constants';
+ 			back={isAdvancedLevel
+ 				? { label: TEXT.BACK, onclick: () => showLevel(SettingsLevel.MAIN) }
+diff --git a/ui/apps/chat/src/lib/constants/settings.constants.ts b/ui/apps/chat/src/lib/constants/settings.constants.ts
+index b288bbe6a..fe4fbb79b 100644
+--- a/ui/apps/chat/src/lib/constants/settings.constants.ts
++++ b/ui/apps/chat/src/lib/constants/settings.constants.ts
+@@ -7,26 +7,30 @@ import { SETTINGS_KEYS } from './settings-keys.constants';
+ import { PDF_RENDERING } from './supported-file-types.constants';
  import { TITLE_GENERATION } from './title-generation.constants';
+ import { VOICE_TRANSCRIPTION_MODEL_AUTO } from './voice.constants';
  import { FILE_GLOB_SEARCH_PICKERS } from './working-directory.constants';
- import {
- 	Code,
-+	Coffee,
- 	Database,
-+	Flower2,
- 	Funnel,
- 	ListRestart,
- 	Monitor,
- 	Moon,
- 	PencilRuler,
- 	SlidersVertical,
--	Sun
-+	Sun,
-+	TreePine,
-+	Waves
- } from '@lucide/svelte';
- import { SyncableParameterType } from '$lib/enums';
- import { SettingsFieldType } from '$lib/enums/settings.enums';
- import { ColorMode } from '$lib/enums/ui.enums';
+ import { TOOL_CALL_SHOWN_ARG_DEFAULT } from '@ggml-org/llama-harness';
+ import { VOICE_MICROPHONE_AUTO } from '@ggml-org/llama-voice';
+ import AudioLines from '@lucide/svelte/icons/audio-lines';
+ import Code from '@lucide/svelte/icons/code';
++import Coffee from '@lucide/svelte/icons/coffee';
+ import Database from '@lucide/svelte/icons/database';
++import Flower2 from '@lucide/svelte/icons/flower-2';
+ import Funnel from '@lucide/svelte/icons/funnel';
+ import ListRestart from '@lucide/svelte/icons/list-restart';
+ import Mic from '@lucide/svelte/icons/mic';
+ import Monitor from '@lucide/svelte/icons/monitor';
+ import Moon from '@lucide/svelte/icons/moon';
+ import PencilRuler from '@lucide/svelte/icons/pencil-ruler';
+ import SlidersVertical from '@lucide/svelte/icons/sliders-vertical';
+ import Sun from '@lucide/svelte/icons/sun';
+ import TextCursorInput from '@lucide/svelte/icons/text-cursor-input';
++import TreePine from '@lucide/svelte/icons/tree-pine';
++import Waves from '@lucide/svelte/icons/waves-horizontal';
+ import McpLogo from '#lib/components/app/mcp/McpLogo.svelte';
+ import { SettingsPlatform, SyncableParameterType, VoiceInputMode } from '#lib/enums/index.ts';
+ import { SettingsFieldType } from '#lib/enums/settings.enums.ts';
+ import { ColorMode } from '#lib/enums/ui.enums.ts';
  import type {
  	SettingsConfigValue,
  	SettingsEntry,
  	SettingsFieldConfig,
-@@ -60,23 +64,27 @@ export const SETTINGS_SECTION_TITLES = {
+@@ -87,24 +91,28 @@ export const SETTINGS_SECTION_TITLES = {
  
  export const SETTINGS_REGISTRY: SettingsSectionEntry[] = [
  	// General
@@ -268,6 +244,7 @@ index 9fd0832e1..0dbd56a3a 100644
  				defaultValue: ColorMode.SYSTEM,
 -				help: 'Choose the color theme for the interface. You can choose between System (follows your device settings), Light, or Dark.',
 +				help: 'Choose System to follow your device, Light or Dark for neutral colors, or Sepia, Ocean, Forest, or Lavender for a color palette. Preview changes immediately; use Save settings to keep your choice.',
+ 				isEssential: true,
  				key: SETTINGS_KEYS.THEME,
  				label: 'Theme',
  				options: [
@@ -287,34 +264,35 @@ index 9fd0832e1..0dbd56a3a 100644
  				help: `Set the API Key if you are using <code> ${CLI_FLAGS.API_KEY} </code> option for the server.`,
  				isPrivate: true,
  				key: SETTINGS_KEYS.API_KEY,
-diff --git a/tools/ui/src/lib/stores/settings/index.svelte.ts b/tools/ui/src/lib/stores/settings/index.svelte.ts
-index 3adbb8e85..294bdc0f4 100644
---- a/tools/ui/src/lib/stores/settings/index.svelte.ts
-+++ b/tools/ui/src/lib/stores/settings/index.svelte.ts
-@@ -4,30 +4,29 @@
+diff --git a/ui/apps/chat/src/lib/stores/settings/index.svelte.ts b/ui/apps/chat/src/lib/stores/settings/index.svelte.ts
+index 05a25ff85..33f6d2817 100644
+--- a/ui/apps/chat/src/lib/stores/settings/index.svelte.ts
++++ b/ui/apps/chat/src/lib/stores/settings/index.svelte.ts
+@@ -3,31 +3,30 @@
+  *
   * Owns generation parameters, UI preferences and theme, persisted to
   * localStorage with Svelte 5 runes. Applies the admin's server ui_settings
   * as defaults on first visit; sampling parameters sync with the server via
   * ParameterSyncService.
   */
  
- import { browser } from '$app/environment';
- import { SETTING_CONFIG_DEFAULT, SETTINGS_KEYS } from '$lib/constants';
--import { ColorMode } from '$lib/enums';
- import { ParameterSyncService } from '$lib/services/parameter-sync.service';
- import { SettingsService } from '$lib/services/settings.service';
- import { deviceStore } from '$lib/stores/device.svelte';
+ import { SETTING_CONFIG_DEFAULT, SETTINGS_KEYS } from '#lib/constants/index.ts';
+-import { ColorMode } from '#lib/enums/index.ts';
+ import { ParameterSyncService } from '#lib/services/parameter-sync.service.ts';
+ import { SettingsService } from '#lib/services/settings.service.ts';
+ import { deviceStore } from '#lib/stores/device.svelte.ts';
  // direct imports between stores, not via the barrel, to avoid circular deps
- import { serverStore } from '$lib/stores/server.svelte';
- import type { SettingsExportType } from '$lib/types';
+ import { serverStore } from '#lib/stores/llama-server.svelte.ts';
+ import type { SettingsExportType } from '#lib/types/index.ts';
  import {
- 	configToParameterRecord,
  	getConfigValue,
  	normalizeFloatingPoint,
+ 	parseMcpServerSettings,
  	setConfigValue
- } from '$lib/utils';
+ } from '#lib/utils/index.ts';
++import { applyTheme } from '#lib/utils/theme.ts';
+ import { browser } from '$app/env';
 -import { setMode } from 'mode-watcher';
-+import { applyTheme } from '$lib/utils/theme';
  
  class SettingsStore {
  	config = $state<SettingsConfigType>({ ...SETTING_CONFIG_DEFAULT });
@@ -323,7 +301,7 @@ index 3adbb8e85..294bdc0f4 100644
  
  	// True until a config exists in localStorage; gates the one-time
  	// application of server ui_settings defaults for new users.
-@@ -121,17 +120,17 @@ class SettingsStore {
+@@ -112,17 +111,17 @@ class SettingsStore {
  	 * This is used by the "Reset to Default" functionality
  	 * Prioritizes Server defaults from /props, falls back to UI defaults
  	 */
@@ -342,10 +320,10 @@ index 3adbb8e85..294bdc0f4 100644
  		for (const key of ParameterSyncService.getSyncableParameterKeys()) {
  			this.userOverrides.delete(key);
  		}
-@@ -209,34 +208,34 @@ class SettingsStore {
- 		this.userOverrides = new Set(data.userOverrides ?? []);
+@@ -174,33 +173,33 @@ class SettingsStore {
  
- 		this.enforceDiscoverCoupling();
+ 		// Restore user overrides (derived state — may be stale if server defaults differ)
+ 		this.userOverrides = new Set(data.userOverrides ?? []);
  
  		// Persist to localStorage
  		this.saveConfig();
@@ -367,7 +345,6 @@ index 3adbb8e85..294bdc0f4 100644
  		try {
  			this.loadConfig();
  			this.migrateLegacyTheme();
- 			this.enforceDiscoverCoupling();
  			// Apply the persisted theme from config on initial load
 -			setMode(this.config[SETTINGS_KEYS.THEME] as ColorMode);
 +			applyTheme(this.config[SETTINGS_KEYS.THEME]);
@@ -378,8 +355,8 @@ index 3adbb8e85..294bdc0f4 100644
  	}
  
  	/**
- 	 * Reset all settings to defaults.
-@@ -280,17 +279,17 @@ class SettingsStore {
+ 	 * Reset configuration to defaults
+@@ -234,17 +233,17 @@ class SettingsStore {
  
  	/**
  	 * Reset theme to default value.
@@ -398,7 +375,7 @@ index 3adbb8e85..294bdc0f4 100644
  	 */
  	syncWithServerDefaults(): void {
  		const propsDefaults = this.getServerDefaults();
-@@ -330,19 +329,19 @@ class SettingsStore {
+@@ -284,19 +283,19 @@ class SettingsStore {
  				if (value === undefined || this.userOverrides.has(key)) continue;
  
  				if (getConfigValue(this.config, key) !== getConfigValue(SETTING_CONFIG_DEFAULT, key)) {
@@ -420,7 +397,7 @@ index 3adbb8e85..294bdc0f4 100644
  		console.log('User overrides after sync:', Array.from(this.userOverrides));
  	}
  
-@@ -412,17 +411,17 @@ class SettingsStore {
+@@ -366,17 +365,17 @@ class SettingsStore {
  
  	/**
  	 * Update the theme setting.
@@ -434,12 +411,12 @@ index 3adbb8e85..294bdc0f4 100644
  	}
  
  	/**
- 	 * Discover needs the hub metadata reads, so a checked Discover Models keeps
- 	 * the hub setting on; call wherever stored or reset state may disagree.
+ 	 * Values applied by "Reset to Default": admin ui_settings first, then server
+ 	 * defaults from /props for sampling params, then the factory defaults
  	 */
- 	private enforceDiscoverCoupling(): void {
- 		if (
-@@ -530,17 +529,17 @@ class SettingsStore {
+ 	private getResetValues(): Record<string, unknown> {
+ 		const propsDefaults = this.getServerDefaults();
+@@ -479,17 +478,17 @@ class SettingsStore {
  	private migrateLegacyTheme() {
  		if (!browser) return;
  
@@ -458,14 +435,14 @@ index 3adbb8e85..294bdc0f4 100644
  	 */
  	private saveConfig() {
  		if (!browser) return;
-diff --git a/tools/ui/src/lib/utils/theme.ts b/tools/ui/src/lib/utils/theme.ts
+diff --git a/ui/apps/chat/src/lib/utils/theme.ts b/ui/apps/chat/src/lib/utils/theme.ts
 new file mode 100644
-index 000000000..8bdb40ca2
+index 000000000..7f26d27b9
 --- /dev/null
-+++ b/tools/ui/src/lib/utils/theme.ts
++++ b/ui/apps/chat/src/lib/utils/theme.ts
 @@ -0,0 +1,22 @@
-+import { browser } from '$app/environment';
-+import { ColorMode } from '$lib/enums/ui.enums';
++import { ColorMode } from '#lib/enums/ui.enums.ts';
++import { browser } from '$app/env';
 +import { setMode } from 'mode-watcher';
 +
 +const PALETTE_MODES = {
@@ -486,16 +463,16 @@ index 000000000..8bdb40ca2
 +		setMode(theme === ColorMode.LIGHT || theme === ColorMode.DARK ? theme : ColorMode.SYSTEM);
 +	}
 +}
-diff --git a/tools/ui/tests/client/color-themes.svelte.test.ts b/tools/ui/tests/client/color-themes.svelte.test.ts
+diff --git a/ui/apps/chat/tests/client/color-themes.svelte.test.ts b/ui/apps/chat/tests/client/color-themes.svelte.test.ts
 new file mode 100644
-index 000000000..a00dfc921
+index 000000000..f5cf392b4
 --- /dev/null
-+++ b/tools/ui/tests/client/color-themes.svelte.test.ts
++++ b/ui/apps/chat/tests/client/color-themes.svelte.test.ts
 @@ -0,0 +1,93 @@
-+import { CONFIG_LOCALSTORAGE_KEY, SETTING_CONFIG_DEFAULT } from '$lib/constants';
-+import { serverStore } from '$lib/stores/server.svelte';
-+import { settingsStore } from '$lib/stores/settings/index.svelte';
-+import { applyTheme } from '$lib/utils/theme';
++import { CONFIG_LOCALSTORAGE_KEY, SETTING_CONFIG_DEFAULT } from '#lib/constants/index.ts';
++import { serverStore } from '#lib/stores/llama-server.svelte.ts';
++import { settingsStore } from '#lib/stores/settings/index.svelte.ts';
++import { applyTheme } from '#lib/utils/theme.ts';
 +import { userPrefersMode } from 'mode-watcher';
 +import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 +

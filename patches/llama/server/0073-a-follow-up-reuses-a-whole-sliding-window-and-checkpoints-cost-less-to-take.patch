@@ -1,8 +1,8 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 9ccb65cd0..a41f4948f 100644
+index a36631c5c..f6511d38f 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -43,16 +43,17 @@ static bool prefix_copy() {
+@@ -45,16 +45,17 @@ static bool prefix_copy() {
  
  #include <algorithm>
  #include <cstddef>
@@ -20,7 +20,7 @@ index 9ccb65cd0..a41f4948f 100644
  #if defined(_WIN32)
  #define WIN32_LEAN_AND_MEAN
  #ifndef NOMINMAX
-@@ -353,16 +354,67 @@ struct server_slot {
+@@ -365,16 +366,67 @@ struct server_slot {
  
      std::string stopping_word;
  
@@ -85,10 +85,10 @@ index 9ccb65cd0..a41f4948f 100644
              return false;
          }
  
-         const size_t cur_size_tgt =           llama_state_seq_get_size_ext(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_COMPACT);
-         const size_t cur_size_dft = ctx_dft ? llama_state_seq_get_size_ext(ctx_dft, id, LLAMA_STATE_SEQ_FLAGS_COMPACT) : 0;
+         const int64_t t_start = ggml_time_us();
  
-@@ -695,16 +747,18 @@ struct server_slot {
+         const size_t cur_size_tgt =           llama_state_seq_get_size_ext(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_COMPACT);
+@@ -722,16 +774,18 @@ struct server_slot {
                  prompt_clear();
              }
  
@@ -107,7 +107,7 @@ index 9ccb65cd0..a41f4948f 100644
  
          size_t stop_pos = std::string::npos;
  
-@@ -1549,16 +1603,17 @@ private:
+@@ -1584,16 +1638,17 @@ private:
              server_slot & slot = slots[i];
  
              slot.id      = i;
@@ -123,9 +123,9 @@ index 9ccb65cd0..a41f4948f 100644
  
              if (has_cap_tts()) {
                  slot.tts.ctx.init(ctx_tgt, mctx);
-             }
- 
-@@ -2831,51 +2886,55 @@ private:
+                 if (!slot.tts.is_supported()) {
+                     SRV_ERR("%s", "the context cannot run the audio generation of this model\n");
+@@ -2820,51 +2875,55 @@ private:
          for (auto it = slot.prompt.checkpoints.begin();
                  slot.prompt.checkpoints.size() + 1 >= (size_t) params_base.n_ctx_checkpoints &&
                  it != slot.prompt.checkpoints.end(); ) {
@@ -181,7 +181,7 @@ index 9ccb65cd0..a41f4948f 100644
  
          cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | LLAMA_STATE_SEQ_FLAGS_COMPACT);
          cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY | LLAMA_STATE_SEQ_FLAGS_COMPACT);
-@@ -4386,17 +4445,20 @@ private:
+@@ -4366,17 +4425,21 @@ private:
  
                                      SLT_WRN(slot, "%s\n", ss0.str().c_str());
                                      SLT_WRN(slot, "%s\n", ss1.str().c_str());
@@ -190,20 +190,21 @@ index 9ccb65cd0..a41f4948f 100644
                                      SLT_WRN(slot, "%s\n", st1.str().c_str());
                                  }
  
--                                if (pos_min >= pos_min_thold) {
+-                                auto reuse = slot.prompt.get_reuse(n_past, has_new_tokens, n_swa_reuse, pos_min);
 +                                // a sliding window that still starts at 0 has dropped nothing and goes on from n_past
-+                                const bool swa_whole = n_swa > 0 && pos_min == 0;
++                                const bool swa_whole = n_swa_reuse > 0 && pos_min == 0;
 +
-+                                if (pos_min >= pos_min_thold && !swa_whole) {
-                                     // search for a context checkpoint
-                                     const auto it = std::find_if(
-                                         slot.prompt.checkpoints.rbegin(),
-                                         slot.prompt.checkpoints.rend(),
-                                         [&](const auto & ckpt) {
-                                             const auto & cur = *ckpt;
-                                             // guarantee that a checkpoint will result in at least one token being processed [TAG_PROMPT_LOGITS]
-                                             SLT_TRC(slot, "checking checkpoint with [%d, %d] against %d...\n", cur.pos_min, cur.pos_max, pos_min_thold);
-@@ -4446,16 +4508,17 @@ private:
++                                auto reuse = swa_whole ? server_prompt_reuse { n_past, pos_next, nullptr }
++                                                       : slot.prompt.get_reuse(n_past, has_new_tokens, n_swa_reuse, pos_min);
+ 
+                                 if (reuse.ckpt) {
+                                     const auto & cur = *reuse.ckpt;
+ 
+                                     // restore the context checkpoint
+                                     if (!cur.load_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) ||
+                                         !cur.load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
+                                         if (cur.id_task != -1) {
+@@ -4403,16 +4466,17 @@ private:
                              }
  
                              {
@@ -221,7 +222,7 @@ index 9ccb65cd0..a41f4948f 100644
                              }
                          }
  
-@@ -4702,16 +4765,21 @@ private:
+@@ -4664,16 +4728,21 @@ private:
  
                          slot.init_sampler();
                      } else {

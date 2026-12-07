@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 74c27cf44..dd41d4642 100644
+index de4f6af14..9457109ee 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -122,16 +122,24 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cpy(ggml_metal_l
+@@ -123,16 +123,24 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cpy(ggml_metal_l
      ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
      if (!res.pipeline) {
          res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
@@ -25,10 +25,30 @@ index 74c27cf44..dd41d4642 100644
      return res;
  }
  
- ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_pool_1d(ggml_metal_library_t lib, const ggml_tensor * op, ggml_op_pool op_pool) {
-     GGML_ASSERT(ggml_is_contiguous(op->src[0]));
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mat_scale(ggml_metal_library_t lib) {
+     const char * name = "kernel_mul_mat_scale";
+@@ -1007,16 +1015,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_turbo_wht(ggml_m
+     }
+ 
+     res.nsg = 1;
+     res.smem = 0;
+ 
+     return res;
+ }
+ 
++
++    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++    if (!res.pipeline) {
+         res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+     }
+ 
+     res.nsg = 1;
+     res.smem = 0;
+ 
+     return res;
+ }
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 670cfdcc9..b58e7a263 100644
+index 1e9bc8903..a66efbf41 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
 @@ -122,16 +122,17 @@ void ggml_metal_library_free(ggml_metal_library_t lib);
@@ -41,6 +61,7 @@ index 670cfdcc9..b58e7a263 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_base              (ggml_metal_library_t lib, enum ggml_op op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cpy               (ggml_metal_library_t lib, enum ggml_type tsrc, enum ggml_type tdst, bool contig);
 +struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_cpy_flat          (ggml_metal_library_t lib, enum ggml_type tsrc, enum ggml_type tdst);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mat_scale     (ggml_metal_library_t lib);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_pool_1d           (ggml_metal_library_t lib, const struct ggml_tensor * op, enum ggml_op_pool op_pool);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_pool_2d           (ggml_metal_library_t lib, const struct ggml_tensor * op, enum ggml_op_pool op_pool);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_get_rows          (ggml_metal_library_t lib, enum ggml_type tsrc);
@@ -48,12 +69,11 @@ index 670cfdcc9..b58e7a263 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_diag              (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_repeat            (ggml_metal_library_t lib, enum ggml_type tsrc);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_concat            (ggml_metal_library_t lib, enum ggml_type tsrc);
- struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_unary             (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index b420093a7..a20490b8c 100644
+index 9a4c9d8d9..1942edf33 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -787,20 +787,46 @@ int ggml_metal_op_concat(ggml_metal_op_t ctx, int idx) {
+@@ -792,20 +792,46 @@ int ggml_metal_op_concat(ggml_metal_op_t ctx, int idx) {
      GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
      GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
      GGML_TENSOR_LOCALS(uint64_t, nb1, op->src[1], nb);
@@ -100,7 +120,7 @@ index b420093a7..a20490b8c 100644
      int32_t ne0_arg  = ne0;
      if (is_q) {
          const int32_t blck = ggml_blck_size(op->type);
-@@ -3162,16 +3188,23 @@ int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
+@@ -3202,16 +3228,23 @@ int ggml_metal_op_cpy(ggml_metal_op_t ctx, int idx) {
          ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
          ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
          ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         2);
@@ -125,7 +145,7 @@ index b420093a7..a20490b8c 100644
  
      int64_t nk0 = ne00;
 diff --git a/ggml/src/ggml-metal/kernels/quantize.metal b/ggml/src/ggml-metal/kernels/quantize.metal
-index 5cd1df10a..bec1d903c 100644
+index c99d6105f..f90e85163 100644
 --- a/ggml/src/ggml-metal/kernels/quantize.metal
 +++ b/ggml/src/ggml-metal/kernels/quantize.metal
 @@ -92,16 +92,44 @@ template [[host_name("kernel_cpy_f32_bf16e")]]  kernel kernel_cpy_t kernel_cpy_t
@@ -166,14 +186,14 @@ index 5cd1df10a..bec1d903c 100644
 +template [[host_name("kernel_cpy_flat_f16_f32")]] kernel kernel_cpy_t kernel_cpy_flat_t_t<half,  float>;
 +template [[host_name("kernel_cpy_flat_f16_f16")]] kernel kernel_cpy_t kernel_cpy_flat_t_t<half,  half>;
  
- template<short QK,
-          typename block_q,
-          void (*quantize_func)(device const float *, device block_q &)>
- kernel void kernel_cpy_f32_q(
+ template<typename T1>
+ kernel void kernel_cpy_f8_e4m3_t(
          constant ggml_metal_kargs_cpy & args,
-         device const char * src0,
-         device char * dst,
-@@ -617,20 +645,53 @@ kernel void kernel_cpy_transpose_f32(
+         device  const char * src0,
+         device        char * dst,
+         uint3   tgpig[[threadgroup_position_in_grid]],
+         ushort3 tpitg[[thread_position_in_threadgroup]],
+@@ -866,20 +894,53 @@ kernel void kernel_cpy_transpose_f32(
          const int i0 = b0 + tx;
          const int i1 = b1 + ty + k;
          if (i0 < args.ne00 && i1 < args.ne01) {
@@ -228,10 +248,10 @@ index 5cd1df10a..bec1d903c 100644
 +    }
 +}
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index f7146a7d0..8703972d6 100644
+index 19e420050..dba59918c 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -7366,16 +7366,64 @@ struct test_conv_3d : public test_case {
+@@ -8573,16 +8573,64 @@ struct test_conv_3d : public test_case {
  
          ggml_tensor * out = ggml_conv_3d_direct(ctx, kernel, input, s0, s1, s2, p0, p1, p2, d0, d1, d2, (int)IC, (int)N, (int)OC);
          ggml_set_name(out, "out");
@@ -296,7 +316,7 @@ index f7146a7d0..8703972d6 100644
          return VARS_TO_STR1(ne);
      }
  
-@@ -12714,18 +12762,26 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -15098,18 +15146,26 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
      for (ggml_type type_a : { GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q8_0 }) {
          for (int v : { 0, 4, 8, 12 }) {
              for (int dim : { 0, 1, 2, 3, }) {
@@ -322,4 +342,4 @@ index f7146a7d0..8703972d6 100644
          test_cases.emplace_back(new test_concat(GGML_TYPE_Q8_0, {8192, 2, 1, 1}, dim == 0 ? 4096 : 1, dim, 0));
      }
  
-     // GDN conv_input
+     // contiguous with ne[3] > 65535 (CUDA grid y limit)

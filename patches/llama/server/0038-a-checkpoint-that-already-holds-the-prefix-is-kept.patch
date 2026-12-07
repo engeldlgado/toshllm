@@ -1,8 +1,8 @@
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 750fda533..03c25eb01 100644
+index 2423566b3..67025d06e 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -2723,16 +2723,32 @@ private:
+@@ -2707,16 +2707,32 @@ private:
  
          return true;
      }

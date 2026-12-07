@@ -1,9 +1,9 @@
 diff --git a/ggml/src/ggml-metal/CMakeLists.txt b/ggml/src/ggml-metal/CMakeLists.txt
-index 2d339362b..f5c8a1a65 100644
+index 63dcaafc4d..e1be291bcb 100644
 --- a/ggml/src/ggml-metal/CMakeLists.txt
 +++ b/ggml/src/ggml-metal/CMakeLists.txt
-@@ -48,16 +48,17 @@ set(METALLIB_KERNEL_SOURCES
-     kernels/fa_tensor.metal
+@@ -50,16 +50,17 @@ set(METALLIB_KERNEL_SOURCES
+     kernels/fa_vec_f8_e4m3.metal
      kernels/fa_vec_f16.metal
      kernels/fa_vec_f32.metal
      kernels/fa_vec_q4_0.metal
@@ -17,15 +17,15 @@ index 2d339362b..f5c8a1a65 100644
      kernels/mul_mv_w64.metal
      kernels/mul_mm.metal
      kernels/mul_mm_w64.metal
+     kernels/mul_mm_tensor.metal
      kernels/quantize.metal
      kernels/softmax.metal
-     kernels/norm.metal
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 8773f14d7..cff6be5c7 100644
+index f9a74364aa..1027a451c1 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -126,16 +126,17 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
-     X(FA_TENSOR,       fa_tensor)      \
+@@ -131,16 +131,17 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
+     X(FA_VEC_F8_E4M3,  fa_vec_f8_e4m3) \
      X(FA_VEC_F16,      fa_vec_f16)     \
      X(FA_VEC_F32,      fa_vec_f32)     \
      X(FA_VEC_Q4_0,     fa_vec_q4_0)    \
@@ -39,14 +39,14 @@ index 8773f14d7..cff6be5c7 100644
      X(MUL_MV_W64,      mul_mv_w64)     \
      X(MUL_MM,          mul_mm)         \
      X(MUL_MM_W64,      mul_mm_w64)     \
+     X(MUL_MM_TENSOR,   mul_mm_tensor)  \
      X(QUANTIZE,        quantize)       \
      X(SOFTMAX,         softmax)        \
-     X(NORM,            norm)           \
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index e0af52f9d..8099b153d 100644
+index eb065feb1c..74413a7b75 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -4035,42 +4035,109 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -4192,42 +4192,109 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
          // wave32 cards take the dk512 kernel by default; wave64 has not been measured with it
          const bool fa_pf_512 = ne00 == 512 && ne00 == ne20 && TOSH_ENV("TOSH_FA_PF_DK512_DISABLE") == nullptr &&
                                 (pf512 || (props_dev->simd_width == 32 && !props_dev->has_unified_memory));
@@ -157,7 +157,7 @@ index e0af52f9d..8099b153d 100644
                  ggml_metal_encoder_set_pipeline(enc, pipeline);
                  ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
 diff --git a/ggml/src/ggml-metal/kernels/fa_w64.metal b/ggml/src/ggml-metal/kernels/fa_w64.metal
-index eea4d915f..e945e7e98 100644
+index eea4d915f9..e945e7e981 100644
 --- a/ggml/src/ggml-metal/kernels/fa_w64.metal
 +++ b/ggml/src/ggml-metal/kernels/fa_w64.metal
 @@ -1,14 +1,387 @@

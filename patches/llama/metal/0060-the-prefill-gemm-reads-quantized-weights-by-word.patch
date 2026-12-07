@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
-index 53000bb6a..06006e7a7 100644
+index 7ffe423f5..dec712cb2 100644
 --- a/ggml/src/ggml-metal/kernels/dequantize.h
 +++ b/ggml/src/ggml-metal/kernels/dequantize.h
-@@ -692,44 +692,226 @@ void dequantize_lo(device const block_q4_K * xb, short il, bool lo, thread type4
+@@ -762,41 +762,226 @@ void dequantize_lo(device const block_q4_K * xb, short il, bool lo, thread type4
      dequantize_q4_K_impl<true>(xb, il, lo, reg);
  }
  
@@ -43,7 +43,7 @@ index 53000bb6a..06006e7a7 100644
 +
 +    float4x4 reg_f;
 +
-+    for (int i = 0; i < 4; i++) {
+     for (int i = 0; i < 4; i++) {
 +        const char2 lo = as_type<char2>(qs[2*i + 0]);
 +        const char2 hi = as_type<char2>(qs[2*i + 1]);
 +        reg_f[i] = float4(lo.x, lo.y, hi.x, hi.y) * d;
@@ -120,10 +120,10 @@ index 53000bb6a..06006e7a7 100644
 +    const ushort mask1 = mask0 << 8;
 +    const uint hq = qh >> (16*il);
 +    const short s0 = 4 + 4*il;
- 
-     float4x4 reg_f;
- 
-     for (int i = 0; i < 8; i++) {
++
++    float4x4 reg_f;
++
++    for (int i = 0; i < 8; i++) {
 +        const uint u  = word_half(w, i);
 +        const uint x0 = (u & mask0) | (((hq >> (2*i    )) & 1) << s0);
 +        const uint x1 = (u & mask1) | (((hq >> (2*i + 1)) & 1) << (s0 + 8));
@@ -230,7 +230,7 @@ index 53000bb6a..06006e7a7 100644
      device const uint16_t * qh = (device const uint16_t *)xb->qh;
      device const int8_t * scales = (device const int8_t *)xb->scales;
 diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
-index f125e8592..63724e4f5 100644
+index 759618336..eff47f5ca 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mm.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
 @@ -280,16 +280,18 @@ kernel void kernel_mul_mm(
@@ -252,7 +252,7 @@ index f125e8592..63724e4f5 100644
              if (!FC_mul_mm_double_buffer) {
                  threadgroup_barrier(mem_flags::mem_threadgroup);
              }
-@@ -788,19 +790,26 @@ kernel void kernel_mul_mm_id(
+@@ -788,16 +790,26 @@ kernel void kernel_mul_mm_id(
                  // manual path stores row-major within the 8x8 block so (k, k+1)
                  // pairs sit contiguous for its packed-half2 compute loop
                  const short el = FC_mul_mm_manual ? (8*lx + ly) : (8*ly + lx);
@@ -266,9 +266,9 @@ index f125e8592..63724e4f5 100644
 +            } else {
 +                dequantize_func(x, il, temp_a);
 +            }
- 
-             threadgroup_barrier(mem_flags::mem_threadgroup);
- 
++
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++
 +            const short sy = (tiitg/NL0)/8;
 +            const short lx = (tiitg/NL0)%8;
  

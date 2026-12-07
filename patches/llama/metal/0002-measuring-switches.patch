@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index 648d6e15a..522a4d315 100644
+index 8dfb87a89d..79d060a68c 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -16,17 +16,212 @@
@@ -215,7 +215,7 @@ index 648d6e15a..522a4d315 100644
  struct ggml_metal {
      char name[128];
  
-@@ -250,16 +445,18 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev, bool prefetch) {
+@@ -252,16 +447,18 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev, bool prefetch) {
  
          res->pipelines_ext = ggml_metal_pipelines_init();
  
@@ -234,7 +234,7 @@ index 648d6e15a..522a4d315 100644
              [ctx->prefetch_stage_cmds[i] release];
          }
          [ctx->prefetch_stages[i] release];
-@@ -342,22 +539,35 @@ void ggml_metal_synchronize(ggml_metal_t ctx) {
+@@ -344,22 +541,35 @@ void ggml_metal_synchronize(ggml_metal_t ctx) {
          @autoreleasepool {
              id<MTLCommandBuffer> cmd_buf = [ctx->queue commandBuffer];
              ggml_metal_encode_pending_waits(ctx, cmd_buf);
@@ -270,7 +270,7 @@ index 648d6e15a..522a4d315 100644
          for (int cb_idx = 0; cb_idx <= n_cb; ++cb_idx) {
              id<MTLCommandBuffer> cmd_buf = ctx->cmd_bufs[cb_idx].obj;
              if (!cmd_buf) {
-@@ -1029,32 +1239,51 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -1031,32 +1241,51 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
  
                  ggml_metal_cmd_buf_submit(ctx, cmd_buf);
              }
@@ -323,7 +323,7 @@ index 648d6e15a..522a4d315 100644
          // into and the encoders fuse the same nodes as with a single command buffer
          {
              const int n_rest   = gf->n_nodes - MIN(n_main, gf->n_nodes);
-@@ -1111,24 +1340,26 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -1113,16 +1342,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
                      ctx->capture_started = true;
                  }
              }
@@ -333,6 +333,15 @@ index 648d6e15a..522a4d315 100644
          id<MTLCommandQueue> queue = ctx->queue;
  
 +        const uint64_t cbp_tc = cbp != NULL ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+ 
+         // with one command buffer thread (the default), encode the graph in chunks and commit each chunk as soon as it
+         // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
+         // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
+         if (n_cb == 1 && ctx->abort_callback == NULL && !use_capture) {
+             const int n_nodes_chunk = 256;
+ 
+             for (int i0 = 0; i0 < gf->n_nodes; ) {
+@@ -1166,16 +1396,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
  
          // the main thread commits the first few commands immediately
          // cmd_buf[n_cb]
@@ -350,7 +359,7 @@ index 648d6e15a..522a4d315 100644
  
              [cmd_buf enqueue];
  
-@@ -1138,16 +1369,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -1185,16 +1416,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
          // remember the command buffer for the next iteration
          ctx->cmd_buf_last = ctx->cmd_bufs[n_cb].obj;
  
@@ -368,7 +377,7 @@ index 648d6e15a..522a4d315 100644
              ctx->cmd_bufs[cb_idx].obj = cmd_buf;
  
              // always enqueue the first two command buffers
-@@ -1156,17 +1388,23 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -1203,17 +1435,23 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
                  [cmd_buf enqueue];
  
                  // update the pointer to the last queued command buffer
@@ -392,7 +401,7 @@ index 648d6e15a..522a4d315 100644
          // otherwise, we leave the graph to compute asynchronously
          if (use_capture && ctx->capture_started) {
              enum ggml_status res = GGML_STATUS_SUCCESS;
-@@ -1230,16 +1468,25 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -1277,16 +1515,25 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
              ctx->capture_started = false;
  
              if (res != GGML_STATUS_SUCCESS) {
@@ -418,7 +427,7 @@ index 648d6e15a..522a4d315 100644
  
      if (ctx->use_graph_optimize) {
          ggml_graph_optimize(gf);
-@@ -1327,30 +1574,39 @@ void ggml_metal_set_n_cb(ggml_metal_t ctx, int n_cb) {
+@@ -1374,30 +1621,39 @@ void ggml_metal_set_n_cb(ggml_metal_t ctx, int n_cb) {
              ctx->gf,
              ctx->finfo,
              idx_start,
@@ -459,7 +468,7 @@ index 648d6e15a..522a4d315 100644
  }
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 7aa7762ca..1c3539e71 100644
+index 0a7bcae33c..71a3aeb08b 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -1,14 +1,17 @@
@@ -480,7 +489,7 @@ index 7aa7762ca..1c3539e71 100644
  
  #include <stdatomic.h>
  #include <unistd.h>
-@@ -1800,16 +1803,17 @@ void ggml_metal_device_event_synchronize(ggml_metal_device_t dev, ggml_metal_eve
+@@ -1816,16 +1819,17 @@ void ggml_metal_device_event_synchronize(ggml_metal_device_t dev, ggml_metal_eve
      const bool res = [event waitUntilSignaledValue:atomic_load_explicit(&ev->value, memory_order_relaxed) timeoutMS:60000];
      if (!res) {
          GGML_ABORT("%s: failed to wait for event\n", __func__);
@@ -498,7 +507,7 @@ index 7aa7762ca..1c3539e71 100644
          *free      = *total > cur ? *total - cur : 0;
      } else {
          *free = 0;
-@@ -3000,18 +3004,21 @@ bool ggml_metal_device_stage_set(ggml_metal_device_t dev, struct ggml_metal_buff
+@@ -3049,18 +3053,21 @@ bool ggml_metal_device_stage_set(ggml_metal_device_t dev, struct ggml_metal_buff
          [dev->stage_set_cmds[slot] waitUntilCompleted];
          [dev->stage_set_cmds[slot] release];
          dev->stage_set_cmds[slot] = nil;
@@ -520,7 +529,7 @@ index 7aa7762ca..1c3539e71 100644
      }
  
      memcpy(stage.contents, data, size);
-@@ -3176,17 +3183,42 @@ bool ggml_metal_device_stage_get(ggml_metal_device_t dev, struct ggml_metal_buff
+@@ -3231,17 +3238,42 @@ bool ggml_metal_device_stage_get(ggml_metal_device_t dev, struct ggml_metal_buff
  
      [dev->stage_lock unlock];
  
@@ -563,7 +572,7 @@ index 7aa7762ca..1c3539e71 100644
          memcpy((char *) tensor->data + offset, data, size);
          return;
      }
-@@ -3214,26 +3246,52 @@ void ggml_metal_buffer_set_tensor(ggml_metal_buffer_t buf, struct ggml_tensor *
+@@ -3269,26 +3301,52 @@ void ggml_metal_buffer_set_tensor(ggml_metal_buffer_t buf, struct ggml_tensor *
                      stage_load = 0;
                  } else if (TOSH_ENV("TOSH_STAGE_LOAD") != NULL) {
                      stage_load = 1;
@@ -617,7 +626,7 @@ index 7aa7762ca..1c3539e71 100644
          bid_dst.offs += offset;
  
          if (buf_src == nil) {
-@@ -3321,18 +3379,43 @@ void ggml_metal_buffer_set_tensor(ggml_metal_buffer_t buf, struct ggml_tensor *
+@@ -3376,18 +3434,43 @@ void ggml_metal_buffer_set_tensor(ggml_metal_buffer_t buf, struct ggml_tensor *
          //[cmd_buf waitUntilCompleted];
  
          if (t0) {
@@ -662,10 +671,10 @@ index 7aa7762ca..1c3539e71 100644
          return;
      }
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 8dd8a45a8..980a487ad 100644
+index 30c678cdfa..5491e023ed 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -2915,17 +2915,27 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+@@ -3011,17 +3011,27 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
                             op->src[0]->type == GGML_TYPE_Q6_K ||
                             op->src[0]->type == GGML_TYPE_Q2_K ||
                             op->src[0]->type == GGML_TYPE_Q3_K;
@@ -693,7 +702,7 @@ index 8dd8a45a8..980a487ad 100644
              /*.ne01  =*/ ne01,
              /*.ne02  =*/ ne02,
              /*.nb00  =*/ nb00,
-@@ -3899,23 +3909,51 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -4056,23 +4066,51 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
              const bool k_q4 = op->src[1]->type == GGML_TYPE_Q4_0;
              const bool v_q4 = op->src[2]->type == GGML_TYPE_Q4_0;
                  fa_amd_nsg = 24;
@@ -746,7 +755,7 @@ index 8dd8a45a8..980a487ad 100644
          }
  
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index 5d012e484..4325e6a3c 100644
+index f0081dd8ee..416d449a72 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
 @@ -493,28 +493,54 @@ kernel void kernel_mul_mv_q5_0_f32(
@@ -804,7 +813,7 @@ index 5d012e484..4325e6a3c 100644
          device       char * dst,
          threadgroup  char * shmem,
          uint3  tgpig,
-@@ -1032,23 +1058,17 @@ kernel void kernel_mul_mv_t_t(
+@@ -1037,23 +1063,17 @@ kernel void kernel_mul_mv_t_t(
          uint3  tgpig[[threadgroup_position_in_grid]],
          ushort tiisg[[thread_index_in_simdgroup]],
          ushort sgitg[[simdgroup_index_in_threadgroup]]) {
@@ -822,13 +831,13 @@ index 5d012e484..4325e6a3c 100644
 -template [[host_name("kernel_mul_mv_f32_bf16")]]  kernel mul_mv_t_t kernel_mul_mv_t_t<float,  bfloat>;
  #endif
  
- template<typename T0, typename T04, typename T1, typename T14, short NR0, typename args_t>
+ template<typename T0, typename T1, short NR0, typename args_t>
  void kernel_mul_mv_t_t_4_impl(
          args_t args,
          device const char * src0,
          device const char * src1,
          device       char * dst,
-@@ -1436,16 +1456,17 @@ void kernel_mul_mv_q3_K_f32_impl(
+@@ -1556,16 +1576,17 @@ void kernel_mul_mv_q3_K_f32_impl(
  
              scales16[0] = a[4];
              scales16[1] = a[5];
@@ -846,7 +855,7 @@ index 5d012e484..4325e6a3c 100644
                  s3 += ((h[l/2] & hm[0]) ? 0.f : yl[l+0]) + ((h[l/2] & hm[1]) ? 0.f : yl[l+1]);
                  s4 += yl[l+16] * (qs & qm[il/2][2]);
                  s5 += yl[l+17] * (qs & qm[il/2][3]);
-@@ -2915,16 +2936,26 @@ kernel void kernel_mul_mv_iq4_nl_f32(
+@@ -3035,16 +3056,27 @@ kernel void kernel_mul_mv_iq4_nl_f32(
          threadgroup  char * shmem [[threadgroup(0)]],
          uint3  tgpig[[threadgroup_position_in_grid]],
          ushort tiisg[[thread_index_in_simdgroup]],
@@ -865,6 +874,7 @@ index 5d012e484..4325e6a3c 100644
 +        uint3  tgpig[[threadgroup_position_in_grid]],
 +        ushort tiisg[[thread_index_in_simdgroup]],
 +        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++
  template<int NR0, typename args_t>
  void kernel_mul_mv_iq4_xs_f32_impl(
          args_t args,
@@ -873,7 +883,7 @@ index 5d012e484..4325e6a3c 100644
          device       char * dst,
          threadgroup  char * shmem,
          uint3  tgpig,
-@@ -3025,16 +3056,26 @@ kernel void kernel_mul_mv_iq4_xs_f32(
+@@ -3145,16 +3177,26 @@ kernel void kernel_mul_mv_iq4_xs_f32(
          threadgroup  char * shmem [[threadgroup(0)]],
          uint3  tgpig[[threadgroup_position_in_grid]],
          ushort tiisg[[thread_index_in_simdgroup]],
@@ -894,20 +904,20 @@ index 5d012e484..4325e6a3c 100644
 +        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
  // decode the E2M1 value in the low nibble of n, scaled by 2^-14, without a lookup table: the 3 magnitude bits
  // land in the fp16 exponent/mantissa (e=0 gives the 0.5 subnormal). same decode as MLX's fp4_e2m1
- static inline half mxfp4_dq1(uint32_t n) {
+ static inline half e2m1_dq1(uint32_t n) {
      const half c = as_type<half>(ushort((n & 7) << 9));
      return (n & 8) ? -c : c;
  }
  
  // low / high nibbles of the 4 bytes of w, in byte order, scaled by 2^-14
-@@ -3386,16 +3427,52 @@ kernel void kernel_mul_mv_id(
+@@ -3616,16 +3658,52 @@ kernel void kernel_mul_mv_id(
          tiisg,
          sgitg);
  }
  
  typedef decltype(kernel_mul_mv_id<mmv_fn<kernel_mul_mv_t_t_disp<float, float>>>) kernel_mul_mv_id_t;
  
- typedef decltype(kernel_mul_mv_id<mmv_fn<kernel_mul_mv_t_t_4_disp<float, float4, float, float4>>>) kernel_mul_mv_id_4_t;
+ typedef decltype(kernel_mul_mv_id<mmv_fn<kernel_mul_mv_t_t_4_disp<float, float>>>) kernel_mul_mv_id_4_t;
  
 +template [[host_name("kernel_mul_mv_ext_q4_K_raw_lds_f32_r1_3_nr0_4")]] kernel mul_mv_ext_q4x4_f32_t kernel_mul_mv_ext_q4_K_raw_lds_f32_disp<3, 4>;
 +template [[host_name("kernel_mul_mv_ext_q4_K_raw_lds_f32_r1_4_nr0_4")]] kernel mul_mv_ext_q4x4_f32_t kernel_mul_mv_ext_q4_K_raw_lds_f32_disp<4, 4>;
@@ -950,10 +960,28 @@ index 5d012e484..4325e6a3c 100644
  #if defined(GGML_METAL_HAS_BF16)
  template [[host_name("kernel_mul_mv_id_bf16_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_t_t_disp<bfloat, float>>>;
  #endif
- template [[host_name("kernel_mul_mv_id_f32_f32_4")]]   kernel kernel_mul_mv_id_4_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_t_t_4_disp<float, float4, float, float4>>>;
- template [[host_name("kernel_mul_mv_id_f16_f32_4")]]   kernel kernel_mul_mv_id_4_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_t_t_4_disp<half,  half4,  float, float4>>>;
+ template [[host_name("kernel_mul_mv_id_f32_f32_4")]]   kernel kernel_mul_mv_id_4_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_t_t_4_disp<float, float>>>;
+ template [[host_name("kernel_mul_mv_id_f16_f32_4")]]   kernel kernel_mul_mv_id_4_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_t_t_4_disp<half,  float>>>;
  #if defined(GGML_METAL_HAS_BF16)
-@@ -3423,8 +3500,9 @@ template [[host_name("kernel_mul_mv_id_iq1_m_f32")]]   kernel kernel_mul_mv_id_t
+@@ -3637,16 +3715,17 @@ template [[host_name("kernel_mul_mv_id_f8_e4m3_f16")]]  kernel kernel_mul_mv_id_
+ #if defined(GGML_METAL_HAS_BF16)
+ template [[host_name("kernel_mul_mv_id_f8_e4m3_bf16")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_f8_e4m3_disp<bfloat>>>;
+ #endif
+ 
+ template [[host_name("kernel_mul_mv_id_q8_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q8_0_f32_impl<N_R0_Q8_0>>>;
+ 
+ template [[host_name("kernel_mul_mv_id_q1_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q1_0_f32_impl<N_R0_Q1_0>>>;
+ template [[host_name("kernel_mul_mv_id_q2_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_0_f32_impl<N_R0_Q2_0>>>;
++
+ template [[host_name("kernel_mul_mv_id_q4_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q4_0, N_R0_Q4_0>>>;
+ template [[host_name("kernel_mul_mv_id_q4_1_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q4_1, N_R0_Q4_1>>>;
+ template [[host_name("kernel_mul_mv_id_q5_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q5_0, N_R0_Q5_0>>>;
+ template [[host_name("kernel_mul_mv_id_q5_1_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q5_1, N_R0_Q5_1>>>;
+ 
+ template [[host_name("kernel_mul_mv_id_mxfp4_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_mxfp4_f32_impl<N_R0_MXFP4>>>;
+ template [[host_name("kernel_mul_mv_id_nvfp4_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_nvfp4_f32_impl<N_R0_NVFP4>>>;
+ 
+@@ -3660,8 +3739,9 @@ template [[host_name("kernel_mul_mv_id_iq1_m_f32")]]   kernel kernel_mul_mv_id_t
  template [[host_name("kernel_mul_mv_id_iq2_xxs_f32")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_xxs_f32_disp<ggml_metal_kargs_mul_mv>>>;
  template [[host_name("kernel_mul_mv_id_iq2_xs_f32")]]  kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_xs_f32_disp<ggml_metal_kargs_mul_mv>>>;
  template [[host_name("kernel_mul_mv_id_iq3_xxs_f32")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq3_xxs_f32_disp<ggml_metal_kargs_mul_mv>>>;

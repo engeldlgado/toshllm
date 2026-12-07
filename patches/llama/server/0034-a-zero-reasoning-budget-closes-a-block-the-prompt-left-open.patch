@@ -1,8 +1,8 @@
 diff --git a/common/reasoning-budget.cpp b/common/reasoning-budget.cpp
-index 81b7c3e56..fcc90b3c7 100644
+index ac2cd261db..c8718c9f69 100644
 --- a/common/reasoning-budget.cpp
 +++ b/common/reasoning-budget.cpp
-@@ -304,8 +304,29 @@ bool common_reasoning_budget_force(struct llama_sampler * smpl) {
+@@ -308,8 +308,29 @@ bool common_reasoning_budget_force(struct llama_sampler * smpl) {
  
      ctx->state = REASONING_BUDGET_FORCING;
      ctx->force_pos = 0;
@@ -33,7 +33,7 @@ index 81b7c3e56..fcc90b3c7 100644
 +    }
 +}
 diff --git a/common/reasoning-budget.h b/common/reasoning-budget.h
-index 1b89a04c4..0d1ff28a4 100644
+index 1b89a04c42..0d1ff28a45 100644
 --- a/common/reasoning-budget.h
 +++ b/common/reasoning-budget.h
 @@ -45,8 +45,12 @@ common_reasoning_budget_state common_reasoning_budget_get_state(const struct lla
@@ -50,10 +50,10 @@ index 1b89a04c4..0d1ff28a4 100644
 +// while the end is being forced it is not one of the forced tokens.
 +void common_reasoning_budget_accept_prompt(struct llama_sampler * smpl, llama_token token);
 diff --git a/common/sampling.cpp b/common/sampling.cpp
-index 564fa9c4d..6d25dd419 100644
+index 078bfd984f..a16adde0c5 100644
 --- a/common/sampling.cpp
 +++ b/common/sampling.cpp
-@@ -316,17 +316,17 @@ struct common_sampler * common_sampler_init(
+@@ -324,17 +324,17 @@ struct common_sampler * common_sampler_init(
          rbudget = common_reasoning_budget_init(
              vocab,
              {params.reasoning_budget_start},
@@ -73,7 +73,7 @@ index 564fa9c4d..6d25dd419 100644
          std::vector<llama_logit_bias> merged = params.logit_bias;
  
 diff --git a/tests/test-reasoning-budget.cpp b/tests/test-reasoning-budget.cpp
-index a50a10824..75c9ff3b5 100644
+index a50a10824d..75c9ff3b53 100644
 --- a/tests/test-reasoning-budget.cpp
 +++ b/tests/test-reasoning-budget.cpp
 @@ -183,16 +183,63 @@ static void test_reasoning_budget_clone_mid_forcing() {

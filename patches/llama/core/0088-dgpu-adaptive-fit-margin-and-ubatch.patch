@@ -1,8 +1,8 @@
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 3c47f9b14..c50126fac 100644
+index f96b2210e..baf1d2e82 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
-@@ -1663,16 +1663,17 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -1683,16 +1683,17 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              params.n_batch = value;
          }
      ).set_env("LLAMA_ARG_BATCH"));
@@ -20,7 +20,7 @@ index 3c47f9b14..c50126fac 100644
          [](common_params & params, int value) {
              params.n_keep = value;
          }
-@@ -2910,19 +2911,25 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2934,19 +2935,25 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                  throw std::runtime_error(
                      string_format("error: unknown value for --fit-print: '%s'\n", value.c_str()));
              }
@@ -44,14 +44,14 @@ index 3c47f9b14..c50126fac 100644
              const std::regex regex{ R"([,/]+)" };
              std::sregex_token_iterator it{ arg_next.begin(), arg_next.end(), regex, -1 };
              std::vector<std::string> split_arg{ it, {} };
-             if (split_arg.size() >= llama_max_devices()) {
+             if (split_arg.size() > llama_max_devices()) {
                  throw std::invalid_argument(
                      string_format("got %zu input configs, but system only has %zu devices", split_arg.size(), llama_max_devices())
 diff --git a/common/common.cpp b/common/common.cpp
-index a38a24aae..9ec7f9256 100644
+index d055513a1..d9456d181 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -1254,19 +1254,19 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
+@@ -1255,19 +1255,19 @@ common_gguf_info common_get_gguf_info(const std::string & fname) {
      }
  
      // same key as llama_model_chat_template(model, nullptr)
@@ -73,7 +73,7 @@ index a38a24aae..9ec7f9256 100644
      // the draft context is created from the same base params and follows the main context, fit both together
      const bool has_draft = params.speculative.has_dft();
      const bool spec_mtp  = std::find(params.speculative.types.begin(), params.speculative.types.end(),
-@@ -1283,23 +1283,33 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
+@@ -1284,23 +1284,33 @@ void common_fit_apply(common_params & params, llama_model_params & mparams, llam
  
      const common_fit_extra_model extra = {
          /*.paths_model  =*/ params_dft.model.get_paths(),
@@ -110,10 +110,10 @@ index a38a24aae..9ec7f9256 100644
          const bool planned = tosh_plan_apply(params, &plan);
          if (!planned && plan.state == TOSH_PLAN_NOT_PLANNED && !params.dynamic_moe && getenv("TOSH_AUTO") == nullptr) {
 diff --git a/common/common.h b/common/common.h
-index e72d4a035..284b82ee2 100644
+index e5d4b4454..554c66335 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -470,16 +470,17 @@ struct lr_opt {
+@@ -478,16 +478,17 @@ struct lr_opt {
  
  struct ggml_opt_optimizer_params common_opt_lr_pars(void * userdata);
  
@@ -131,7 +131,7 @@ index e72d4a035..284b82ee2 100644
      int32_t n_outputs_max_per_seq =     1; // max outputs per sequence
      int32_t grp_attn_n            =     1; // group-attention factor
      int32_t grp_attn_w            =   512; // group-attention width
-@@ -500,16 +501,17 @@ struct common_params {
+@@ -508,16 +509,17 @@ struct common_params {
      float   tensor_split[128]  = {0};   // how split tensors should be distributed across GPUs
      bool    fit_params         = true;  // whether to fit unset model/context parameters to free device memory
      bool    dynamic_moe        = false; // Tosh plans MoE memory: expert residency, host RAM and fallback
@@ -149,7 +149,7 @@ index e72d4a035..284b82ee2 100644
  
      common_cpu_params cpuparams;
      common_cpu_params cpuparams_batch;
-@@ -1042,18 +1044,19 @@ private:
+@@ -1057,18 +1059,19 @@ private:
  
  using common_init_result_ptr = std::unique_ptr<common_init_result>;
  
@@ -507,7 +507,7 @@ index 99082e51b..1ae3ad19a 100644
          common_log_flush(common_log_main());
          printf("-c %" PRIu32 " -ngl %" PRIi32, cparams.n_ctx, mparams.n_gpu_layers);
 diff --git a/tools/llama-bench/llama-bench.cpp b/tools/llama-bench/llama-bench.cpp
-index 3c7043fa9..b3daf568f 100644
+index 0e5f623f0..2f9090274 100644
 --- a/tools/llama-bench/llama-bench.cpp
 +++ b/tools/llama-bench/llama-bench.cpp
 @@ -360,17 +360,17 @@ struct cmd_params {
@@ -548,7 +548,7 @@ index 3c7043fa9..b3daf568f 100644
      printf("test parameters:\n");
      printf("  -m, --model <filename>                            (default: %s)\n", join(cmd_params_defaults.model, ",").c_str());
      printf("  -hf, -hfr, --hf-repo <user>/<model>[:quant]       Hugging Face model repository; quant is optional, case-insensitive\n");
-@@ -1070,17 +1070,29 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
+@@ -1029,17 +1029,29 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
                  params.no_warmup = true;
              } else if (arg == "-fitt" || arg == "--fit-target") {
                  if (++i >= argc) {
@@ -579,7 +579,7 @@ index 3c7043fa9..b3daf568f 100644
                  }
                  auto p = string_split<std::string>(argv[i], split_delim);
                  for (const auto & v : p) {
-@@ -1243,17 +1255,17 @@ struct cmd_params_instance {
+@@ -1202,17 +1214,17 @@ struct cmd_params_instance {
      llama_flash_attn_type flash_attn;
      std::vector<ggml_backend_dev_t> devices;
      std::vector<float> tensor_split;
@@ -598,7 +598,7 @@ index 3c7043fa9..b3daf568f 100644
          mparams.n_gpu_layers = n_gpu_layers;
          if (!devices.empty()) {
              mparams.devices = const_cast<ggml_backend_dev_t *>(devices.data());
-@@ -1510,17 +1522,17 @@ struct test {
+@@ -1469,17 +1481,17 @@ struct test {
      llama_flash_attn_type    flash_attn;
      std::vector<ggml_backend_dev_t> devices;
      std::vector<float>       tensor_split;
@@ -617,7 +617,7 @@ index 3c7043fa9..b3daf568f 100644
      std::vector<uint64_t>    samples_ns;
  
      test(const cmd_params_instance & inst, const llama_model * lmodel, const llama_context * ctx) :
-@@ -2355,29 +2367,33 @@ int llama_bench(int argc, char ** argv) {
+@@ -2314,29 +2326,33 @@ int llama_bench(int argc, char ** argv) {
              }
  
              // use default n_gpu_layers and n_ctx so common_fit_params can adjust them

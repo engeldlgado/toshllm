@@ -1,8 +1,94 @@
 diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
-index acf53fc76..0b75af0c6 100644
+index 1fdbf7a1d..536c1c901 100644
 --- a/common/tosh-plan.cpp
 +++ b/common/tosh-plan.cpp
-@@ -898,35 +898,72 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -51,16 +51,18 @@ namespace {
+ struct moe_info {
+     bool   moe       = false;
+     int    n_layer   = 0;
+     int    n_moe     = 0;       // layers with an expert bank
+     int    n_expert  = 0;
+     int    n_used    = 0;
+     int    n_ctx_train = 0;
+     double bank_mib  = 0;       // every expert weight
++    double nextn_bank_mib = 0;  // the part of it in the MTP blocks, which load only with the head
++    int    nextn_moe = 0;
+     double max_tensor_mib = 0;  // one layer's largest expert tensor: a prefill slot
+     double embd_mib  = 0;       // token embeddings, kept in host memory
+     double lazy_mib  = 0;       // read from the file on demand: page cache, never resident or locked in full
+     double total_mib = 0;       // every tensor, across all shards
+     // the RAM cache keeps one pool per expert size and each must hold a whole layer
+     double warm_floor_mib = 0;
+     // sliding-window cache of one sequence per cache element size: what a context checkpoint holds
+     double swa_elems = 0;
+@@ -145,16 +147,17 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
+         const int d_conv   = u32_or(arch + ".ssm.conv_kernel", 0);
+         const int n_group  = u32_or(arch + ".ssm.group_count", 0);
+         const int interval = u32_or(arch + ".full_attention_interval", 0);
+         const int n_main   = mi.n_layer - u32_or(arch + ".nextn_predict_layers", 0);
+         int n_recr = 0;
+         for (int il = 0; il < n_main; ++il) n_recr += interval <= 0 || (il + 1) % interval != 0;
+         mi.recr_elems = (double) n_recr*((double) std::max(0, d_conv - 1)*(d_inner + 2*n_group*d_state) + (double) d_state*d_inner);
+     }
++    const int n_trunk = mi.n_layer - u32_or(arch + ".nextn_predict_layers", 0);
+     const int64_t sid = gguf_find_key(g, "split.count");
+     mi.n_split = sid < 0 ? 1 : std::max(1, (int) gguf_get_val_u16(g, sid));
+ 
+     std::vector<std::string> paths = { path };
+     if (mi.n_split > 1) {
+         char prefix[PATH_MAX] = {}, shard[PATH_MAX] = {};
+         if (llama_split_prefix(prefix, sizeof(prefix), path, 0, mi.n_split) == 0) {
+             mi.error = string_format("SPLIT_GGUF_METADATA_ERROR: %s is not the first of %d shards", path, mi.n_split);
+@@ -193,16 +196,21 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
+             }
+             mi.bank_mib += mib;
+             mi.max_tensor_mib = std::max(mi.max_tensor_mib, mib);
+             const int il = std::stoi(m[1]);
+         }
+         if (gs != g) gguf_free(gs);
+     }
+     gguf_free(g);
++    for (int il = std::max(0, n_trunk); il < (int) layer_mib.size(); ++il) {
++        if (layer_mib[il] <= 0) continue;
++        mi.nextn_bank_mib += layer_mib[il];
++        mi.nextn_moe++;
++    }
+     std::vector<double> sizes;
+     for (double l : layer_mib) {
+         if (l <= 0) continue;
+         mi.n_moe++;
+         if (std::none_of(sizes.begin(), sizes.end(), [&](double s) { return std::fabs(s - l) < 1e-6; })) sizes.push_back(l);
+     }
+     for (double s : sizes) mi.warm_floor_mib += s;
+     mi.moe = mi.error.empty() && mi.n_expert > 0 && mi.n_used > 0 && mi.n_moe > 0;
+@@ -614,18 +622,26 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+         LOG_WRN("%s: TOSH_DMOE_* set by hand, the auto plan steps aside\n", __func__);
+         return false;
+     }
+     std::string force = (strcmp(mode_env, "1") == 0 || strcmp(mode_env, "auto") == 0) ? "" : mode_env;
+     // nodmoe: auto without mixed execution, the retry after the expert bank could not be locked
+     if (no_dmoe) force.clear();
+ 
+     tosh_plan p;
++    moe_info mi = read_moe_info(params.model.path.c_str(), params.lazy_mode);
++    // without the MTP head the loader skips its blocks, experts included
+     const auto & spec_types = params.speculative.types;
+     const bool mtp = std::find(spec_types.begin(), spec_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != spec_types.end();
++    if (!mtp && mi.nextn_moe > 0) {
++        mi.bank_mib -= mi.nextn_bank_mib;
++        mi.n_moe    -= mi.nextn_moe;
++        mi.nextn_bank_mib = 0;
++        mi.nextn_moe      = 0;
++    }
+     p.n_split = mi.n_split; p.model_mib = mi.total_mib; p.warm_floor_mib = mi.warm_floor_mib;
+     if (!mi.error.empty()) {
+         p.state = TOSH_PLAN_UNSUPPORTED; p.mode = "none";
+         p.plan_mode = TOSH_PLAN_MODE_UNSUPPORTED; p.code = tosh_plan_mode_name(p.plan_mode);
+         p.primary_reason = "SPLIT_GGUF_METADATA_ERROR"; p.limiting_resource = "METADATA";
+         p.limits = { "SPLIT_GGUF_METADATA_ERROR", "NO_SAFE_FALLBACK" };
+         p.reason = mi.error;
+         plan_emit(p);
+@@ -890,62 +906,106 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
      std::vector<double> reserves = { reserve_pref, env_mib("TOSH_AUTO_MIN_RESERVE_MIB", std::max(512.0, reserve_pref - 256.0)) };
      // the head is optional: where it leaves no room, the plan is made again without it
      const size_t n_with_head = reserves.size();
@@ -75,7 +161,59 @@ index acf53fc76..0b75af0c6 100644
          p.state  = TOSH_PLAN_UNSUPPORTED;
          p.mode   = "none";
          p.code   = "PLAN_UNSUPPORTED";
-@@ -1079,16 +1116,18 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+         p.reason = "no configuration fits the requested context with the minimum reserve";
+     } else {
++        // a dropped head takes its blocks' experts with it: what the host keeps is the trunk's bank
++        const double bank = mi.bank_mib - (p.mtp_head_dropped ? mi.nextn_bank_mib : 0.0);
++        p.bank_mib = bank;
+         p.mode = sel->mode; p.kv = sel->kv; p.ubatch = sel->ubatch; p.ncmoe = sel->ncmoe;
+         p.arena_mib = sel->arena_mib; p.private_mib = sel->private_mib; p.free_mib = sel->free_mib;
+         p.code = sel->mode == "full_gpu" ? "PLAN_FULL_GPU" : sel->mode == "legacy_offload" ? "PLAN_CLASSIC_NCMOE" :
+                  runtime && !full_host_ok ? "PLAN_BOUNDED_DMOE" : "PLAN_FULL_HOST_DMOE";
+         if (sel->mode == "full_gpu") {
+             p.state = TOSH_PLAN_FULL_GPU_OPTIMAL;
+             p.host_required_mib = host_engine;
+             p.mlock = "not_required";
+         } else if (sel->mode == "dmoe" && runtime && !full_host_ok) {
+             p.state = TOSH_PLAN_DMOE_BOUNDED_HOST;
+             p.mode  = "dmoe_bounded";
+             p.warm_mib = !lean ? bounded_warm :
++                         std::min(bounded_warm, std::max(mi.warm_floor_mib, bank*LEAN_COVERAGE - sel->arena_mib));
++            p.coverage = (sel->arena_mib + p.warm_mib)/bank;
+             p.bounded_code = p.coverage >= BOUNDED_GOOD_COVERAGE ? "BOUNDED_HOST_COVERAGE_GOOD" : "BOUNDED_HOST_COVERAGE_CONSTRAINED";
+             p.host_required_mib = host_engine + p.warm_mib + staging_mib;
+             p.fallback = dmoe_block;
+         } else if (sel->mode == "dmoe") {
+             p.state = weights_fit ? TOSH_PLAN_DMOE_CONTEXT_OPTIMAL : TOSH_PLAN_DMOE_CAPACITY_REQUIRED;
++            p.host_required_mib = host_dmoe - (mi.bank_mib - bank);
++            if (runtime) p.coverage = (sel->arena_mib + bank)/bank;
+         } else {
+             p.state = TOSH_PLAN_LEGACY_OFFLOAD_BETTER;
+             p.host_required_mib = mi.bank_mib*sel->ncmoe/std::max(1, mi.n_moe) + host_engine;
+             p.mlock = "not_required";
+             if (!dmoe_block.empty()) p.fallback = dmoe_block;
+         }
+     }
+     if (runtime) {
+@@ -996,16 +1056,17 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+                            p.full_host_code == "FULL_HOST_STATIC_LIMIT" ? "STATIC_RAM_LIMIT" :
+                            p.full_host_code == "FULL_HOST_WIRE_LIMIT"   ? "WIRE_LIMIT" :
+                            p.full_host_code == "HOST_MEMORY_PRESSURE_HIGH" ? "HOST_MEMORY_PRESSURE_HIGH" : "CURRENT_RAM_LIMIT";
+         p.limiting_resource = p.primary_reason == "WIRE_LIMIT" ? "WIRE" : "HOST_RAM";
+     } else {
+         p.plan_mode = TOSH_PLAN_MODE_FULL_HOST_DMOE;
+         p.primary_reason = "FULL_HOST_SAFE";
+         p.limiting_resource = "VRAM";
++        p.coverage = (sel->arena_mib + p.bank_mib)/p.bank_mib;
+     }
+     p.code = tosh_plan_mode_name(p.plan_mode);
+     if (sel) p.kv_mib = sel->kv_mib;
+     if (p.plan_mode == TOSH_PLAN_MODE_FULL_HOST_DMOE || p.plan_mode == TOSH_PLAN_MODE_BOUNDED_DMOE) {
+         p.coverage_state = p.coverage >= BOUNDED_GOOD_COVERAGE ? "GOOD" : p.coverage >= BOUNDED_MIN_COVERAGE ? "CONSTRAINED" :
+                            disk_experts() ? "DISK" : "REJECT";
+         if (p.coverage_state == "CONSTRAINED") p.warnings.push_back("COVERAGE_CONSTRAINED");
+         if (p.coverage_state == "DISK") p.warnings.push_back("EXPERTS_FROM_DISK");
+@@ -1066,16 +1127,18 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
      plan_emit(p);
      if (out) *out = p;
      if (getenv("TOSH_AUTO_DRY_RUN") != nullptr || sel == nullptr) {
@@ -117,10 +255,10 @@ index 06fb440b0..6072ead0a 100644
      double      static_reserve_mib = 0;
      double      headroom_mib      = 0;
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 93997447a..9ccb65cd0 100644
+index a70a0306a..a36631c5c 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -1346,17 +1346,25 @@ private:
+@@ -1380,17 +1380,25 @@ private:
              SRV_ERR("failed to init decision model: %s\n", e.what());
              return false;
          }

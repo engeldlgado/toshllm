@@ -1,8 +1,8 @@
 diff --git a/tools/server/server-mcp.cpp b/tools/server/server-mcp.cpp
-index f2d88362d..f789ce152 100644
+index 61ee53cb3..4de47cf8e 100644
 --- a/tools/server/server-mcp.cpp
 +++ b/tools/server/server-mcp.cpp
-@@ -208,16 +208,18 @@ static json mcp_result_to_response(const json & result) {
+@@ -238,16 +238,18 @@ static json mcp_result_to_response(const json & result) {
      }
      if (result.is_object() && result.value("isError", false)) {
          return {{"error", text.empty() ? "MCP tool returned an error" : text}};
@@ -21,7 +21,7 @@ index f2d88362d..f789ce152 100644
      {
          std::lock_guard<std::mutex> lk(demux_mutex);
          if (demux_closed) {
-@@ -228,16 +230,17 @@ json server_mcp_transport::send_rpc(const json & request, const std::function<bo
+@@ -258,16 +260,17 @@ json server_mcp_transport::send_rpc(const json & request, const std::function<bo
          }
      }
      if (!to_server.write(request.dump())) {
@@ -39,7 +39,7 @@ index f2d88362d..f789ce152 100644
      bool got = false;
      std::unique_lock<std::mutex> lk(demux_mutex);
      while (true) {
-@@ -314,33 +317,38 @@ json server_mcp_transport::send_rpc(const json & request, const std::function<bo
+@@ -344,33 +347,38 @@ json server_mcp_transport::send_rpc(const json & request, const std::function<bo
          }
      }
      demux_waiting.erase(key);
@@ -79,7 +79,7 @@ index f2d88362d..f789ce152 100644
          return;
      }
      json notif = {
-@@ -445,16 +453,20 @@ json server_mcp_transport::call_tool(const std::string & tool_name,
+@@ -475,16 +483,20 @@ json server_mcp_transport::call_tool(const std::string & tool_name,
      std::unique_lock<std::timed_mutex> serial(call_mutex, std::defer_lock);
      if (!concurrent) {
          while (!serial.try_lock_for(std::chrono::milliseconds(100))) {
@@ -100,7 +100,7 @@ index f2d88362d..f789ce152 100644
              return {{"error", last_error}};
          }
          req = {
-@@ -464,27 +476,50 @@ json server_mcp_transport::call_tool(const std::string & tool_name,
+@@ -494,27 +506,50 @@ json server_mcp_transport::call_tool(const std::string & tool_name,
              {"params", {{"name", tool_name}, {"arguments", arguments}}},
          };
      }
@@ -152,7 +152,7 @@ index f2d88362d..f789ce152 100644
      common_subproc sp;
      FILE * in  = nullptr; // child stdin
      FILE * out = nullptr; // child stdout
-@@ -763,28 +798,34 @@ void server_mcp_stdio::join_pumps() {
+@@ -793,28 +828,34 @@ void server_mcp_stdio::join_pumps() {
  }
  
  
@@ -187,7 +187,7 @@ index f2d88362d..f789ce152 100644
  
  std::shared_ptr<server_mcp_transport> server_mcp::create_transport(const server_mcp_server_config & cfg) {
      return std::make_shared<server_mcp_stdio>(cfg);
-@@ -873,27 +914,73 @@ std::vector<std::string> server_mcp::server_names() const {
+@@ -903,27 +944,73 @@ std::vector<std::string> server_mcp::server_names() const {
  std::vector<server_mcp_tool_def> server_mcp::list_tools() const {
      std::lock_guard<std::mutex> lock(mutex);
      return registry;

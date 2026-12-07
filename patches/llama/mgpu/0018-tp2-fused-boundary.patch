@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index 1dc60717d..15a137330 100644
+index ca786e1cbe..5f128d8c68 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -1,8 +1,9 @@
@@ -286,7 +286,7 @@ index 1dc60717d..15a137330 100644
 +    }
 +    const bool added = ggml_metal_add_inplace_buffer(ctx, cmd_buf, (struct ggml_tensor *) t, st->buf, st->off);
 +    GGML_ASSERT(added);
-     if (tosh_mgpu_trace()) atomic_fetch_add(&g_tr_signals, 1);
++    if (tosh_mgpu_trace()) atomic_fetch_add(&g_tr_signals, 1);
 +    [cmd_buf encodeSignalEvent:st->ev_done value:st->seq];
 +    st->state = 0;
 +}
@@ -299,7 +299,7 @@ index 1dc60717d..15a137330 100644
 +    }
 +    GGML_ASSERT(st->state != 2 && "an armed TP2 partial was not folded");
 +    if (st->state == 3) {
-+        if (tosh_mgpu_trace()) atomic_fetch_add(&g_tr_signals, 1);
+         if (tosh_mgpu_trace()) atomic_fetch_add(&g_tr_signals, 1);
 +        [cmd_buf encodeSignalEvent:st->ev_done value:st->seq];
 +        st->state = 0;
 +    }
@@ -451,7 +451,7 @@ index 1dc60717d..15a137330 100644
          }
  
          tosh_trace_cmd_buf(cmd_buf);
-@@ -3489,16 +3731,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -3534,16 +3776,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
                  [ctx->cmd_bufs[n_cb].obj release];
              }
              ctx->cmd_bufs[n_cb].obj = cmd_buf;
@@ -469,7 +469,7 @@ index 1dc60717d..15a137330 100644
  
          // the main thread already encoded every node: the remaining command buffers would be
          // created, dispatched and committed empty. Tensor split hits this on every subgraph.
-@@ -3760,16 +4003,19 @@ void ggml_metal_set_n_cb(ggml_metal_t ctx, int n_cb) {
+@@ -3805,16 +4048,19 @@ void ggml_metal_set_n_cb(ggml_metal_t ctx, int n_cb) {
              if (res == 0) {
                  break;
              }
@@ -490,7 +490,7 @@ index 1dc60717d..15a137330 100644
              const uint64_t cbp_t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
              atomic_fetch_add_explicit(&g_cbp_ops_ns,    cbp_t1 - cbp_t0, memory_order_relaxed);
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 8d3a64316..36ed27458 100644
+index fbd4ffdac1..8c978bd872 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
 @@ -78,16 +78,23 @@ typedef struct ggml_metal_encoder * ggml_metal_encoder_t;
@@ -518,7 +518,7 @@ index 8d3a64316..36ed27458 100644
  
  void ggml_metal_encoder_memory_barrier(ggml_metal_encoder_t encoder);
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 1f764bdfa..0a9a025b9 100644
+index fcc4da43a3..6fbd43bf40 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -1,8 +1,9 @@
@@ -531,7 +531,7 @@ index 1f764bdfa..0a9a025b9 100644
  #import "ggml-impl.h"
  #import "ggml-backend-impl.h"
  #import "ggml-metal-impl.h"
-@@ -840,16 +841,120 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_
+@@ -846,16 +847,120 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_
  //
  // MTLComputeCommandEncoder wrapper
  //
@@ -653,10 +653,10 @@ index 1f764bdfa..0a9a025b9 100644
          res->obj = [cmd_buf computeCommandEncoderWithDispatchType: MTLDispatchTypeConcurrent];
      } else {
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 7f3de97e4..614d59589 100644
+index 3ece6bc4c3..edc9007c13 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -4254,16 +4254,48 @@ int ggml_metal_op_add_id(ggml_metal_op_t ctx, int idx) {
+@@ -4380,16 +4380,48 @@ int ggml_metal_op_add_id(ggml_metal_op_t ctx, int idx) {
  
      const int nth = std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline), ne00);
  
@@ -705,7 +705,7 @@ index 7f3de97e4..614d59589 100644
  
      auto pipeline = ggml_metal_library_get_pipeline(lib, name);
      if (pipeline.pipeline) {
-@@ -5046,20 +5078,25 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -5218,20 +5250,25 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
          static const int64_t wg_dk128_env = []() {
              const char * s = TOSH_ENV("TOSH_FA_WG_DK128_MIN_KV");
              return s ? (int64_t) atoll(s) : (int64_t) -1;
@@ -731,7 +731,7 @@ index 7f3de97e4..614d59589 100644
              (wg_wide_head || wg_dk128) && ne01 == 1 && !has_sinks &&
              (props_dev->simd_width == 32 || props_dev->simd_width == 64) &&
              (wg_dk128 || ne11 >= 1024) &&
-@@ -5862,16 +5899,79 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -6041,16 +6078,79 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
              }
          }
      }

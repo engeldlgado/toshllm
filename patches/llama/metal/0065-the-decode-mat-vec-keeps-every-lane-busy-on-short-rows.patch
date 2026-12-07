@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index dca8445da..6472a277e 100644
+index 08eac1c1b..423ef85a1 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1711,16 +1711,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1756,16 +1756,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
                      suffix = "_r8";
                  } else if ((simd_width == 64 || TOSH_ENV("TOSH_MV_R8") != nullptr) && TOSH_ENV("TOSH_MV_R8_DISABLE") == nullptr) {
                      nsg = 1;
@@ -24,7 +24,7 @@ index dca8445da..6472a277e 100644
                      w64 = true;
                  }
              } break;
-@@ -2336,16 +2341,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -2405,16 +2410,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
                  nsg = N_SG_Q5_1;
                  nr0 = N_R0_Q5_1;
              } break;
@@ -44,9 +44,9 @@ index dca8445da..6472a277e 100644
                  nsg = N_SG_MXFP4;
                  nr0 = N_R0_MXFP4;
              } break;
-         case GGML_TYPE_Q2_K:
+         case GGML_TYPE_NVFP4:
              {
-@@ -2517,16 +2527,22 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -2597,16 +2607,22 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
                     tsrc0 == GGML_TYPE_IQ1_M   || tsrc0 == GGML_TYPE_Q3_K   || tsrc0 == GGML_TYPE_Q2_K   ||
                     tsrc0 == GGML_TYPE_Q5_K)) {
              suffix = "_v2";
@@ -70,10 +70,10 @@ index dca8445da..6472a277e 100644
      // quant arrays a word at a time under the same conditions.
      const bool row8 = row4 && (op->src[0]->nb[1] % 4 == 0) && (op->src[0]->nb[2] % 4 == 0) &&
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index 3a4181d4b..2e878ccb2 100644
+index 210d716f5..746ee5c32 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
-@@ -2671,43 +2671,51 @@ kernel void kernel_mul_mv_q3_K_f32(
+@@ -2791,43 +2791,51 @@ kernel void kernel_mul_mv_q3_K_f32(
          device       char * dst,
          uint3  tgpig[[threadgroup_position_in_grid]],
          ushort tiisg[[thread_index_in_simdgroup]],
@@ -125,7 +125,7 @@ index 3a4181d4b..2e878ccb2 100644
      const uint64_t offset1 =        r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
  
      device const block_q4_K * x = (device const block_q4_K *) (src0 + offset0);
-@@ -2718,16 +2726,17 @@ void kernel_mul_mv_q4_K_f32_impl(
+@@ -2838,16 +2846,17 @@ void kernel_mul_mv_q4_K_f32_impl(
  
      float sumf[nr0]={0.f};
  
@@ -143,7 +143,7 @@ index 3a4181d4b..2e878ccb2 100644
              yh[i+0] = y4[i+128]; sumy[2] += yh[i+0];
              yh[i+8] = y4[i+160]; sumy[3] += yh[i+8];
          }
-@@ -2775,21 +2784,32 @@ void kernel_mul_mv_q4_K_f32_impl(
+@@ -2895,21 +2904,32 @@ void kernel_mul_mv_q4_K_f32_impl(
                                    (acc2[0] + 1.f/256.f * acc2[1]) * sc8[4] +
                                    (acc2[2] + 1.f/256.f * acc2[3]) * sc8[5] * 1.f/16.f) -
                           dm[1] * (sumy[0] * sc8[2] + sumy[1] * sc8[3] + sumy[2] * sc8[6] + sumy[3] * sc8[7]);
@@ -176,12 +176,12 @@ index 3a4181d4b..2e878ccb2 100644
  // a few columns share one read of each block: the rows' quants and scales stay in registers
  // and the columns stream past them
  template<int NR0, int NC>
-@@ -10086,16 +10106,17 @@ kernel void kernel_mul_mv_mxfp4_f32_L4r8(
- template [[host_name("kernel_mul_mv_id_q4_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q4_0, N_R0_Q4_0>>>;
+@@ -10326,16 +10346,17 @@ template [[host_name("kernel_mul_mv_id_q4_0_f32")]]    kernel kernel_mul_mv_id_t
  template [[host_name("kernel_mul_mv_id_q4_1_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q4_1, N_R0_Q4_1>>>;
  template [[host_name("kernel_mul_mv_id_q5_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q5_0, N_R0_Q5_0>>>;
  template [[host_name("kernel_mul_mv_id_q5_1_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q5_1, N_R0_Q5_1>>>;
  template [[host_name("kernel_mul_mv_id_mxfp4_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_mxfp4_f32_impl<N_R0_MXFP4>>>;
+ template [[host_name("kernel_mul_mv_id_nvfp4_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_nvfp4_f32_impl<N_R0_NVFP4>>>;
  template [[host_name("kernel_mul_mv_id_q2_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_K_f32_impl   <N_R0_Q2_K>>>;
  template [[host_name("kernel_mul_mv_id_q3_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q3_K_f32_impl   <N_R0_Q3_K>>>;
  template [[host_name("kernel_mul_mv_id_q4_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q4_K_f32_impl   <N_R0_Q4_K>>>;
@@ -195,10 +195,10 @@ index 3a4181d4b..2e878ccb2 100644
  template [[host_name("kernel_mul_mv_id_iq2_xs_f32")]]  kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_xs_f32_impl <N_R0_IQ2_XS>>>;
  template [[host_name("kernel_mul_mv_id_iq3_xxs_f32")]] kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq3_xxs_f32_impl<N_R0_IQ3_XXS>>>;
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index b3e92e707..a28deeb23 100644
+index c6a4bfc86..62dcd97a8 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -12144,16 +12144,27 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -14435,16 +14435,27 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
      for (ggml_type type_a : {GGML_TYPE_Q4_K, GGML_TYPE_IQ2_XS, GGML_TYPE_F16}) {
          for (int n : {1, 15, 16, 17, 31, 32, 33, 47, 48, 49}) {
              test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32, 4, 4, false, 512, n, 256));

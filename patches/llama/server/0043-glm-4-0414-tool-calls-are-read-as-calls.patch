@@ -1,8 +1,8 @@
 diff --git a/common/chat.cpp b/common/chat.cpp
-index b2476cc0c..db3ec01be 100644
+index 4f7858c8d..418115eca 100644
 --- a/common/chat.cpp
 +++ b/common/chat.cpp
-@@ -1335,16 +1335,23 @@ static common_chat_params_init_fn common_chat_template_detect_params_init(const
+@@ -1514,16 +1514,23 @@ static common_chat_params_init_fn common_chat_template_detect_params_init(const
  
      // Functionary v3.2 - uses recipient-based format with >>>recipient\n{content}
      // Detection: template has ">>>all" for content and ">>>" prefix for tool calls
@@ -173,12 +173,12 @@ index 000000000..413bd1160
 +    return data;
 +}
 diff --git a/common/parsers/parsers.h b/common/parsers/parsers.h
-index 124d5de4d..2e1c03ac0 100644
+index 235056f5f..d8aa36e82 100644
 --- a/common/parsers/parsers.h
 +++ b/common/parsers/parsers.h
-@@ -42,16 +42,17 @@ std::string common_chat_template_generation_prompt_impl(
- bool is_llama4_template(const std::string & src);
- bool is_lfm2_template(const std::string & src);
+@@ -46,16 +46,17 @@ bool is_inkling_template(const std::string & src);
+ 
+ common_chat_params common_chat_params_init_apertus_1_5(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
  
  common_chat_params common_chat_params_init_cohere2moe(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
  
@@ -195,13 +195,13 @@ index 124d5de4d..2e1c03ac0 100644
  
  common_chat_params common_chat_params_init_harmony_xml(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
 diff --git a/common/parsers/sources.cmake b/common/parsers/sources.cmake
-index c4b39c5e3..86eadea1b 100644
+index 56fce6fab..8ff259410 100644
 --- a/common/parsers/sources.cmake
 +++ b/common/parsers/sources.cmake
-@@ -3,16 +3,17 @@
- set(LLAMA_CHAT_PARSERS_SOURCES
+@@ -4,16 +4,17 @@ set(LLAMA_CHAT_PARSERS_SOURCES
      ${CMAKE_CURRENT_LIST_DIR}/parsers.cpp
      ${CMAKE_CURRENT_LIST_DIR}/parsers.h
+     ${CMAKE_CURRENT_LIST_DIR}/apertus.cpp
      ${CMAKE_CURRENT_LIST_DIR}/cohere2moe.cpp
      ${CMAKE_CURRENT_LIST_DIR}/deepseek.cpp
      ${CMAKE_CURRENT_LIST_DIR}/functionary-v3-2.cpp
@@ -210,9 +210,9 @@ index c4b39c5e3..86eadea1b 100644
 +    ${CMAKE_CURRENT_LIST_DIR}/glm4.cpp
      ${CMAKE_CURRENT_LIST_DIR}/gpt-oss.cpp
      ${CMAKE_CURRENT_LIST_DIR}/harmony-xml.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/inkling.cpp
      ${CMAKE_CURRENT_LIST_DIR}/k2-horizon.cpp
      ${CMAKE_CURRENT_LIST_DIR}/kimi-k2.cpp
      ${CMAKE_CURRENT_LIST_DIR}/kimi-k3.cpp
      ${CMAKE_CURRENT_LIST_DIR}/ling3.cpp
      ${CMAKE_CURRENT_LIST_DIR}/lfm2.cpp
-     ${CMAKE_CURRENT_LIST_DIR}/llama4.cpp

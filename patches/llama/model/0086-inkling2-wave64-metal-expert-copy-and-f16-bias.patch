@@ -1,8 +1,8 @@
 diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
-index 1e3e510eb..9f7c26957 100644
+index a9f74a834..991968ae2 100644
 --- a/common/tosh-plan.cpp
 +++ b/common/tosh-plan.cpp
-@@ -64,16 +64,21 @@ struct moe_info {
+@@ -66,16 +66,21 @@ struct moe_info {
      // the RAM cache keeps one pool per expert size and each must hold a whole layer
      double warm_floor_mib = 0;
      // sliding-window cache of one sequence per cache element size: what a context checkpoint holds
@@ -24,7 +24,7 @@ index 1e3e510eb..9f7c26957 100644
      double wired_mib      = 0;
      double wire_limit_mib = 0;
      double available_mib  = 0;   // what the system can hand out now without compressing or swapping
-@@ -125,16 +130,21 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
+@@ -127,16 +132,21 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
          return id < 0 ? 0 : (int) gguf_get_val_u32(g, id);
      };
      const int64_t aid = gguf_find_key(g, "general.architecture");
@@ -46,7 +46,7 @@ index 1e3e510eb..9f7c26957 100644
          const int64_t pid = gguf_find_key(g, (arch + ".attention.sliding_window_pattern").c_str());
          const int kl = u32_or(arch + ".attention.key_length_swa", u32_or(arch + ".attention.key_length", 128));
          const int vl = u32_or(arch + ".attention.value_length_swa", u32_or(arch + ".attention.value_length", 128));
-@@ -214,16 +224,17 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
+@@ -217,16 +227,17 @@ moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
                  mi.lazy_mib += mib;
              }
              std::smatch m;
@@ -64,7 +64,7 @@ index 1e3e510eb..9f7c26957 100644
                      auto & p = pair_info[il];
                      if (kind == "gate_up") {
                          p.has_fused = true;
-@@ -347,16 +358,31 @@ std::list<std::string> & pattern_store() {
+@@ -355,17 +366,31 @@ std::list<std::string> & pattern_store() {
      return s;
  }
  
@@ -78,7 +78,7 @@ index 1e3e510eb..9f7c26957 100644
 +std::vector<int> host_expert_layers(const moe_info & mi) {
 +    std::vector<int> order;
 +    for (int pass = 0; pass < 2; ++pass) {
-+        for (int il = 0; il < mi.n_layer; ++il) {
+         for (int il = 0; il < mi.n_layer; ++il) {
 +            const bool repeated = mi.looped && il >= mi.loop_start && il < mi.loop_end;
 +            if (repeated == (pass == 1)) {
 +                order.push_back(il);
@@ -96,7 +96,7 @@ index 1e3e510eb..9f7c26957 100644
      // repacked weights are not host memory the executor or the scheduler's uploads can read
      mp.use_extra_bufts = !(experts_on_host || ncmoe > 0) && mp.use_extra_bufts;
      std::vector<llama_model_tensor_buft_override> ov;
-@@ -666,21 +692,26 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -675,29 +700,35 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
          return false;
      }
      if (getenv("TOSH_DMOE_CACHE_MIB") != nullptr || getenv("TOSH_DMOE_RESIDENCY") != nullptr) {
@@ -105,12 +105,20 @@ index 1e3e510eb..9f7c26957 100644
      }
      std::string force = (strcmp(mode_env, "1") == 0 || strcmp(mode_env, "auto") == 0) ? "" : mode_env;
      // nodmoe: auto without mixed execution, the retry after the expert bank could not be locked
--    const bool no_dmoe = force == "nodmoe";
 +    bool no_dmoe = force == "nodmoe";
      if (no_dmoe) force.clear();
  
      tosh_plan p;
-     const moe_info mi = read_moe_info(params.model.path.c_str(), params.lazy_mode);
+     moe_info mi = read_moe_info(params.model.path.c_str(), params.lazy_mode);
+     // without the MTP head the loader skips its blocks, experts included
+     const auto & spec_types = params.speculative.types;
+     const bool mtp = std::find(spec_types.begin(), spec_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != spec_types.end();
+     if (!mtp && mi.nextn_moe > 0) {
+         mi.bank_mib -= mi.nextn_bank_mib;
+         mi.n_moe    -= mi.nextn_moe;
+         mi.nextn_bank_mib = 0;
+         mi.nextn_moe      = 0;
+     }
 +    // a model mixed execution cannot run is planned as under auto, even when it was asked for
 +    if (mi.looped || !mi.gated) {
 +        no_dmoe = true;
@@ -124,7 +132,7 @@ index 1e3e510eb..9f7c26957 100644
          p.limits = { "SPLIT_GGUF_METADATA_ERROR", "NO_SAFE_FALLBACK" };
          p.reason = mi.error;
          plan_emit(p);
-@@ -732,25 +763,30 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -749,25 +780,30 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
      const int ubs[3] = { 512, 1024, 2048 };
      const int ub_full = params.n_ubatch;
      probe dm[4][4];
@@ -155,7 +163,7 @@ index 1e3e510eb..9f7c26957 100644
          return false;
      }
      // every weight the probe left in host memory besides the bank and what is read lazily
-@@ -854,17 +890,19 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -871,16 +907,19 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
                 why.find("LOCK_LIMIT") != std::string::npos ? "WIRE_LIMIT" :
                 why.find("STRUCTURAL_WARM") != std::string::npos ? "STRUCTURAL_WARM_TOO_SMALL" :
                 why.find("COVERAGE") != std::string::npos ? "COVERAGE_TOO_LOW" :
@@ -164,7 +172,6 @@ index 1e3e510eb..9f7c26957 100644
      auto evaluate = [&](double R) {
          p.candidates.clear();
          p.reserve_mib = R;
--        for (auto & [kv, pr] : full) {
 +        for (size_t k = 0; k < full.size(); ++k) {
 +            const ggml_type kv = full[k].first;
 +            const probe & pr = full_gpu[k];
@@ -176,7 +183,7 @@ index 1e3e510eb..9f7c26957 100644
              c.valid  = pr.ok && c.free_mib >= R;
              c.need_vram_mib = c.private_mib + R; c.need_host_mib = host_engine;
              c.reason = !pr.ok ? "probe failed" : c.valid ? "fits with the reserve" :
-@@ -896,26 +934,37 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -912,25 +951,39 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
                  c.reason = !pr.ok ? "probe failed" : !host_reason.empty() ? host_reason :
                             c.valid ? (dmoe_block.empty() ? "context and reserve kept" :
                                        string_format("context and reserve kept, %.1f GiB of the bank in RAM", bounded_warm/1024)) :
@@ -185,7 +192,6 @@ index 1e3e510eb..9f7c26957 100644
              }
          }
          // legacy: the fewest layers of experts on the host that leave the reserve
--        for (auto & [kv, pr] : full) {
 +        for (size_t k = 0; k < full.size(); ++k) {
 +            const ggml_type kv = full[k].first;
 +            const probe & pr = full[k].second;
@@ -193,11 +199,6 @@ index 1e3e510eb..9f7c26957 100644
              c.name = std::string("legacy+") + kv_name(kv); c.mode = "legacy_offload"; c.kv = kv; c.ubatch = ub_full;
              const double per_layer = mi.bank_mib/std::max(1, mi.n_moe);
              const double full_priv = pr.model + pr.context + pr.compute;
--            for (int n = 1; n <= mi.n_layer && pr.ok; ++n) {
--                const double priv = full_priv - n*per_layer + legacy_slots;
--                if (p.vram_free_mib - priv >= R) {
--                    c.ncmoe = n; c.private_mib = priv; c.free_mib = p.vram_free_mib - priv; c.valid = true;
--                    break;
 +            const int max_host = (int) host_expert_layers(mi).size();
 +            // the layers a looped model does not repeat leave no copy held across passes, so while only they go to
 +            // the host the whole-GPU measure holds; past them the measure with every expert on the host does
@@ -208,19 +209,21 @@ index 1e3e510eb..9f7c26957 100644
 +                const int n_max = pass == 0 ? n_unrepeated : max_host;
 +                for (int n = 1; n <= n_max && base.ok; ++n) {
 +                    const double priv = base_priv - n*per_layer + legacy_slots;
-+                    if (p.vram_free_mib - priv >= R) {
-+                        c.ncmoe = n; c.private_mib = priv; c.free_mib = p.vram_free_mib - priv; c.valid = true;
-+                        break;
-+                    }
+                     if (p.vram_free_mib - priv >= R) {
+                         c.ncmoe = n; c.private_mib = priv; c.free_mib = p.vram_free_mib - priv; c.valid = true;
+                         break;
+                     }
                  }
-             }
++            }
              c.kv_mib = pr.context; c.compute_mib = pr.compute;
              const double host_legacy = mi.bank_mib*c.ncmoe/std::max(1, mi.n_moe) + p.host_weights_mib + 1024.0;
              c.need_vram_mib = (c.valid ? c.private_mib : full_priv - mi.bank_mib + legacy_slots) + R;
              c.need_host_mib = c.valid ? host_legacy : mi.bank_mib + p.host_weights_mib + 1024.0;
              const bool host_ok = runtime ? p.host_pressure != "CRITICAL" && host_legacy <= p.effective_mib :
                                   hi.available_mib <= 0 || host_legacy + HOST_MARGIN_MIB <= hi.available_mib;
-@@ -1268,18 +1317,19 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+             const double host_allowed = runtime ? p.effective_mib : hi.available_mib - HOST_MARGIN_MIB;
+             c.reason = !c.valid ? "VRAM_LIMIT: does not fit" : !host_ok ?
+@@ -1282,16 +1335,19 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
              }
          }
  #ifdef TOSH_ENABLE_DYNAMIC_MOE
@@ -229,8 +232,6 @@ index 1e3e510eb..9f7c26957 100644
      } else if (p.mode == "legacy_offload") {
          // the host share is sized as anonymous memory, as with the expert bank
          if (params.load_mode == LLAMA_LOAD_MODE_AUTO) params.load_mode = LLAMA_LOAD_MODE_NONE;
--        for (int i = 0; i < p.ncmoe; ++i) {
--            pattern_store().push_back(llm_ffn_block_regex(i, LLM_FFN_EXPS_REGEX));
 +        const std::vector<int> order = host_expert_layers(mi);
 +        for (int i = 0; i < p.ncmoe && i < (int) order.size(); ++i) {
 +            pattern_store().push_back(llm_ffn_block_regex(order[i], LLM_FFN_EXPS_REGEX));
@@ -243,10 +244,10 @@ index 1e3e510eb..9f7c26957 100644
  }
  
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index acff9692c..04af764fb 100644
+index ef1b13021..f5a3bb938 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
-@@ -1291,16 +1291,18 @@ struct ggml_backend_sched {
+@@ -1302,16 +1302,18 @@ struct ggml_backend_sched {
      bool prefetch_experts;
      ggml_backend_t prefetch_backend;
      int prefetch_n_slots;
@@ -265,7 +266,7 @@ index acff9692c..04af764fb 100644
      void * expert_slot_saved_data;
  
      struct ggml_backend_sched_expert_ids * expert_ids;
-@@ -1542,16 +1544,18 @@ static bool ggml_backend_sched_buffer_supported(ggml_backend_sched_t sched, stru
+@@ -1556,16 +1558,18 @@ static bool ggml_backend_sched_buffer_supported(ggml_backend_sched_t sched, stru
  static void ggml_backend_sched_set_if_supported(ggml_backend_sched_t sched, struct ggml_tensor * node, int cur_backend_id, int * node_backend_id) {
      if (ggml_backend_supports_op(sched->backends[cur_backend_id], node)) {
          *node_backend_id = cur_backend_id;
@@ -284,7 +285,7 @@ index acff9692c..04af764fb 100644
  
      struct ggml_init_params params = {
          /* .mem_size =   */ sched->context_buffer_size,
-@@ -2086,16 +2090,21 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
+@@ -2148,16 +2152,21 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
          assert(graph_copy->size > graph_copy->n_leafs);
          graph_copy->leafs[graph_copy->n_leafs++] = leaf;
      }
@@ -306,7 +307,7 @@ index acff9692c..04af764fb 100644
          if (sched->node_backend_ids[i] != sched->prev_node_backend_ids[i] &&
              sched->bufts[sched->node_backend_ids[i]] != sched->bufts[sched->prev_node_backend_ids[i]]) {
              backend_ids_changed = true;
-@@ -2263,16 +2272,46 @@ static struct ggml_tensor * ggml_backend_sched_expert_ids_src(ggml_backend_sched
+@@ -2325,16 +2334,46 @@ static struct ggml_tensor * ggml_backend_sched_expert_ids_src(ggml_backend_sched
          if (node->src[2] == tensor_copy(split->inputs[i], split->backend_id, sched->cur_copy)) {
              *ids_backend = ggml_backend_sched_get_tensor_backend(sched, split->inputs[i]);
              return split->inputs[i];
@@ -353,7 +354,7 @@ index acff9692c..04af764fb 100644
      if (!sched->prefetch_experts || sched->callback_eval || split->graph.n_nodes == 0 || split->graph.nodes[0]->op != GGML_OP_MUL_MAT_ID) {
          return;
      }
-@@ -2284,16 +2323,22 @@ static void ggml_backend_sched_prefetch_expert(ggml_backend_sched_t sched, struc
+@@ -2346,16 +2385,22 @@ static void ggml_backend_sched_prefetch_expert(ggml_backend_sched_t sched, struc
              input = split->inputs[i];
              break;
          }
@@ -376,7 +377,7 @@ index acff9692c..04af764fb 100644
          !ggml_backend_sched_prefetch_init(sched, split_backend, ggml_nbytes(input))) {
          return;
      }
-@@ -2379,17 +2424,25 @@ static bool ggml_backend_sched_copy_experts_tosh(ggml_backend_sched_t sched, str
+@@ -2441,16 +2486,25 @@ static bool ggml_backend_sched_copy_experts_tosh(ggml_backend_sched_t sched, str
      if (ggml_nelements(node->src[2]) == 0) {
          return true;
      }
@@ -385,7 +386,6 @@ index acff9692c..04af764fb 100644
      ggml_backend_t ids_backend;
      struct ggml_tensor * ids_tensor = ggml_backend_sched_expert_ids_src(sched, split, node, &ids_backend);
  
--    if (ids_tensor != st.prev_ids_tensor) {
 +    // a weight read by the MUL_MAT_ID of several splits (the looped layers of Inkling) is copied once for the graph,
 +    // and the later splits route to experts not known yet: copy every expert
 +    if (sched->split_expert_shared != NULL && sched->split_expert_shared[split - sched->splits]) {
@@ -403,7 +403,7 @@ index acff9692c..04af764fb 100644
          st.used_ids.clear();
          st.used_ids.resize(ggml_bitset_size(n_expert));
          for (int64_t i1 = 0; i1 < ids_tensor->ne[1]; i1++) {
-@@ -2861,16 +2914,17 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
+@@ -2942,16 +2996,17 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
      for (int i = 0; i < sched->splits_capacity; i++) {
          free(sched->splits[i].inputs);
      }
@@ -422,10 +422,10 @@ index acff9692c..04af764fb 100644
      free(sched->graph.leafs);
      free(sched);
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
-index c7495d320..a7e0b7603 100644
+index 7ce297e19..ea0b32b20 100644
 --- a/src/llama-arch.cpp
 +++ b/src/llama-arch.cpp
-@@ -983,17 +983,17 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+@@ -1026,17 +1026,18 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
      {LLM_TENSOR_ATTN_K,                     {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_ATTN_V,                     {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_ATTN_QKV,                   {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
@@ -435,6 +435,7 @@ index c7495d320..a7e0b7603 100644
      {LLM_TENSOR_ATTN_RESID_BETA,            {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
      {LLM_TENSOR_ATTN_REL,                   {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
 -    {LLM_TENSOR_ATTN_REL_BIAS,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    // the graph pads its mul_mat on wave64 Metal, which refuses the unpadded one and would leave the table on the host
 +    {LLM_TENSOR_ATTN_REL_BIAS,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
      {LLM_TENSOR_ATTN_Q_CLIP,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
      {LLM_TENSOR_ATTN_REL_CLIP,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
@@ -445,10 +446,10 @@ index c7495d320..a7e0b7603 100644
      {LLM_TENSOR_ATTN_K_CONV,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_SSM_CONV}},
      {LLM_TENSOR_ATTN_V_CONV,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_SSM_CONV}},
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index d5ad3fc1e..4cfa7c2b9 100644
+index 1406b643f..4191701a1 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -3324,16 +3324,28 @@ ggml_status llama_context::graph_compute(
+@@ -3356,16 +3356,28 @@ ggml_status llama_context::graph_compute(
      }
  
      // set the number of threads for all the backends
@@ -475,9 +476,32 @@ index d5ad3fc1e..4cfa7c2b9 100644
          LLAMA_LOG_ERROR("%s: ggml_backend_sched_graph_compute_async failed with error %d\n", __func__, status);
      }
  
-     // fprintf(stderr, "splits: %d\n", ggml_backend_sched_get_n_splits(sched));
+     // stop polling while the other backends wrap up
+     if (tp != nullptr && pause_fn != nullptr && ggml_backend_sched_get_n_splits(sched.get()) > 1) {
+@@ -3391,22 +3403,16 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+     if (ggml_graph_n_nodes(graph) == 0) {
+         return false;
+     }
+     const ggml_tensor * node = ggml_graph_node(graph, 0);
+     if (node->op != GGML_OP_MUL_MAT_ID || node->src[0] != dst) {
+         return false;
+     }
  
-@@ -3376,16 +3388,20 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+-    // Later loop passes can select different experts from the same device copy.
+-    // TODO: copy only the experts needed by each pass (see #32807 and #32809).
+-    if (lctx->model.arch == LLM_ARCH_INKLING2_LOOP) {
+-        return false;
+-    }
+-
+     const ggml_tensor * ids = node->src[2];
+     if (ggml_nelements(ids) == 0) {
+         return true;
+     }
+ 
+     const int64_t n_expert    = src->ne[2];
+     const size_t  expert_size = src->nb[2];
+ 
+@@ -3419,16 +3425,20 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
          for (int64_t i1 = 0; i1 < ids->ne[1]; i1++) {
              for (int64_t i0 = 0; i0 < ids->ne[0]; i0++) {
                  const int32_t id = st.ids_data[i1*ids->nb[1]/sizeof(int32_t) + i0*ids->nb[0]/sizeof(int32_t)];
@@ -499,7 +523,7 @@ index d5ad3fc1e..4cfa7c2b9 100644
              first++;
              continue;
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 9f3b5d487..4f058a277 100644
+index b3876bda3..31ec7052f 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -11,16 +11,17 @@
@@ -520,7 +544,7 @@ index 9f3b5d487..4f058a277 100644
  class llama_io_read_i;
  class llama_io_write_i;
  
-@@ -431,20 +432,25 @@ private:
+@@ -438,20 +439,25 @@ private:
      bool graph_has_logits = true;
  
      // state of sched_copy_experts, reset before each graph compute
@@ -547,19 +571,18 @@ index 9f3b5d487..4f058a277 100644
      // graph size is the same as the previously scheduled one (unexpected) or different
      int32_t n_reallocs_same = 0;
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 8f70a1763..6aa4d81c1 100644
+index c7257bfb2..f256fd0a1 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -2542,29 +2542,54 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2621,33 +2621,63 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      }
- 
-     ggml_tensor * weights = ggml_get_rows(ctx0, probs, selected_experts); // [1, n_expert_used, n_tokens]
-     cb(weights, "ffn_moe_weights", il);
- 
      ggml_tensor * expert_ids = selected_experts;
  
+     // the bank scales, looked up before mixed execution swaps the banks for its arenas, which have none
+     ggml_tensor * gate_up_s = gate_up_exps ? get_weight_scale(gate_up_exps) : nullptr;
+     ggml_tensor * down_s    = down_exps    ? get_weight_scale(down_exps)    : nullptr;
+ 
      // mixed execution: resident experts run from the VRAM arena, the rest on the host
--    const llama_tosh_dmoe_layer * dmoe = llama_tosh_dmoe_layer_of(gate_exps ? gate_exps : gate_up_exps);
 +    const llama_tosh_dmoe_layer * dmoe = llama_tosh_dmoe_layer_of(gate_exps ? gate_exps : gate_up_exps, il);
  #ifdef TOSH_ENABLE_DYNAMIC_MOE
      const llama_tosh_dmoe_layer * dmoe_bank = dmoe;
@@ -570,24 +593,27 @@ index 8f70a1763..6aa4d81c1 100644
          const bool gelu = type_op == LLM_FFN_GELU && (gate_exps || gate_up_exps);
 +        const bool situ = type_op == LLM_FFN_SITU && (gate_exps || gate_up_exps);
          const bool banks_ok = gate_up_exps ? (!up_exps && !gate_up_exps_b) : (up_exps && gate_exps);
--        dmoe_shape_ok = banks_ok && down_exps && !up_exps_s && !gate_exps_s && !weight_before_ffn &&
--            (plain_swiglu || oai || gelu) &&
--            llama_tosh_dmoe_accept(dmoe, oai ? 1 : gelu ? 2 : 0, oai ? 1.702f : 0.0f, oai ? 7.0f : 0.0f,
--                                   gate_exps_b != nullptr, up_exps_b != nullptr);
-+        // the host applies a fused bank's gate/up scale; the down scale is applied after the join
-+        const bool scales_ok = !gate_exps_s && (!up_exps_s || gate_up_exps);
+         // the host applies a fused bank's per-expert gate/up scale, the GPU rows take it by expert id and the
+         // down scale follows the join; any other weight or input scale keeps the layer off mixed execution
+         bool scales_ok = (!gate_exps || !get_weight_scale(gate_exps)) && (!up_exps || !get_weight_scale(up_exps));
+         for (ggml_tensor * w : { up_exps, gate_exps, gate_up_exps, down_exps }) {
+             scales_ok = scales_ok && (w == nullptr || get_input_scale(w) == nullptr);
+         }
+         for (const auto & [w_s, w] : { std::make_pair(gate_up_s, gate_up_exps), std::make_pair(down_s, down_exps) }) {
+             scales_ok = scales_ok && (w_s == nullptr || (ggml_is_vector(w_s) && w_s->ne[0] == w->ne[2]));
+         }
 +        dmoe_shape_ok = banks_ok && down_exps && scales_ok && !weight_before_ffn &&
 +            (plain_swiglu || oai || gelu || situ) &&
 +            llama_tosh_dmoe_accept(dmoe, oai ? 1 : gelu ? 2 : situ ? 3 : 0,
 +                                   oai ? 1.702f : situ ? hparams.situ_beta : 0.0f,
 +                                   oai ? 7.0f : situ ? hparams.situ_linear_beta : 0.0f,
-+                                   gate_exps_b != nullptr, up_exps_b != nullptr, up_exps_s);
++                                   gate_exps_b != nullptr, up_exps_b != nullptr, gate_up_s);
 +        // the join runs on the GPU, so the GPU must multiply every expert bank of the layer at this batch size
 +        // (a bank of a type it cannot run stays on the host, and the layer with it)
 +        if (dmoe_shape_ok) {
 +            ggml_backend_buffer_t buf = dmoe->arena_down->buffer;
 +            ggml_backend_dev_t dev = buf ? ggml_backend_buft_get_device(ggml_backend_buffer_get_type(buf)) : nullptr;
-+            ggml_init_params ip = { 8*ggml_tensor_overhead(), nullptr, true };
++            ggml_init_params ip = { 16*ggml_tensor_overhead(), nullptr, true };
 +            ggml_context * tmp = dev ? ggml_init(ip) : nullptr;
 +            dmoe_shape_ok = tmp != nullptr;
 +            ggml_tensor * ids = tmp ? ggml_new_tensor_2d(tmp, GGML_TYPE_I32, n_expert_used, n_tokens) : nullptr;
@@ -596,7 +622,9 @@ index 8f70a1763..6aa4d81c1 100644
 +                    continue;
 +                }
 +                ggml_tensor * b = ggml_new_tensor_3d(tmp, GGML_TYPE_F32, w->ne[0], w == dmoe->arena_down ? n_expert_used : 1, n_tokens);
-+                dmoe_shape_ok = ggml_backend_dev_supports_op(dev, ggml_mul_mat_id(tmp, w, b, ids));
++                // as the graph runs it: a type that needs a scale gets a unit one (see build_lora_mm_id)
++                ggml_tensor * w_s = ggml_needs_scale(w->type) ? ggml_new_tensor_1d(tmp, GGML_TYPE_F32, 1) : nullptr;
++                dmoe_shape_ok = ggml_backend_dev_supports_op(dev, ggml_mul_mat_id_ext(tmp, w, b, ids, w_s, nullptr));
 +            }
 +            if (tmp) {
 +                ggml_free(tmp);
@@ -610,49 +638,49 @@ index 8f70a1763..6aa4d81c1 100644
      if (dmoe_bank != nullptr && dmoe == nullptr && n_tokens > TOSH_DMOE_MAX_TOKENS && llama_tosh_dmoe_observe_prefill()) {
          ggml_build_forward_expand(gf, ggml_tosh_dmoe_observe(ctx0, selected_experts, il));
      }
-@@ -4829,22 +4854,31 @@ ggml_tensor * llm_graph_context::build_attn(
-     const auto & attn_mask = is_swa ? inp_attn->self_attn_mask_swa : inp_attn->self_attn_mask;
+@@ -3423,16 +3453,37 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+     // q->nb[3]/n_stream only equals that for a contiguous q; nope-only MLA (glm5-next) passes a permuted
+     // q_absorbed where nb[3] != ne[2]*nb[2], so using nb[3] read another head's queries for streams s >= 1.
+     q = ggml_view_4d(ctx0, q, q->ne[0], q->ne[1], q->ne[2]/n_stream, n_stream, q->nb[1], q->nb[2], q->nb[2]*(q->ne[2]/n_stream), 0);
  
-     // TODO: support kv_rows - fill the distances over the kv_rows cell lists and pass the rows to build_attn_mha,
-     //       needs a kv_rows flash attention with a per-head mask (CUDA has none)
-     GGML_ASSERT(attn_mask.rows == nullptr);
+     q = ggml_permute(ctx0, q, 0, 2, 1, 3);
+     k = ggml_permute(ctx0, k, 0, 2, 1, 3);
+     v = ggml_permute(ctx0, v, 0, 2, 1, 3);
  
-     // a mask per head, in the dense layout of the input mask, which flash attention takes in F16
-     ggml_tensor * kq_mask = attn_mask.raw;
--    if (kq_mask->type != GGML_TYPE_F32) {
--        kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F32);
--    }
--    kq_mask = ggml_add(ctx0, kq_b, kq_mask);
--    if (cparams.flash_attn) {
--        kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F16);
-+    if (kq_b->type == GGML_TYPE_F16 && kq_mask->type == GGML_TYPE_F16) {
-+        // both already F16 (flash attention): the mask holds 0/-inf, so adding in F16 equals adding in F32 and rounding
-+        kq_mask = ggml_add(ctx0, kq_b, kq_mask);
-+    } else {
-+        // mixed types: ADD needs matching types, so both go to F32
-+        if (kq_b->type != GGML_TYPE_F32) {
-+            kq_b = ggml_cast(ctx0, kq_b, GGML_TYPE_F32);
++    // the indexed bias as a dense F16 mask, for flash attention on a device that does not take the bias
++    auto dense_bias_mask = [&]() {
++        ggml_tensor * table = ggml_cont(ctx0, ggml_permute(ctx0, bias, 1, 0, 2, 3));
++        ggml_tensor * dense = ggml_get_rows(ctx0, table, bias_idxs);
++        dense = ggml_reshape_4d(ctx0, dense, q->ne[2], bias_idxs->ne[0], q->ne[1], n_stream);
++
++        ggml_tensor * mask = nullptr;
++        if (kq_mask->type == GGML_TYPE_F16) {
++            // converted while permuted and added in F16, so no F32 copy of the whole bias is materialized;
++            // the mask holds 0/-inf and the bias is clipped, so this matches the F32 add rounded to F16
++            dense = ggml_cast(ctx0, ggml_permute(ctx0, dense, 2, 0, 1, 3), GGML_TYPE_F16);
++            cb(dense, "kq_b", il);
++            mask = ggml_add(ctx0, dense, kq_mask);
++        } else {
++            dense = ggml_cont(ctx0, ggml_permute(ctx0, dense, 2, 0, 1, 3));
++            cb(dense, "kq_b", il);
++            mask = ggml_cast(ctx0, ggml_add(ctx0, dense, kq_mask), GGML_TYPE_F16);
 +        }
-+        if (kq_mask->type != GGML_TYPE_F32) {
-+            kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F32);
-+        }
-+        kq_mask = ggml_add(ctx0, kq_b, kq_mask);
-+        if (cparams.flash_attn) {
-+            kq_mask = ggml_cast(ctx0, kq_mask, GGML_TYPE_F16);
-+        }
-     }
-     cb(kq_mask, "kq_mask_rel_pos", il);
++        cb(mask, "kq_mask_rel_pos", il);
++        return mask;
++    };
+     ggml_tensor * cur;
  
-     return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, wo_s, q_cur, k_cur, v_cur, nullptr, kq_mask, nullptr, sinks, nullptr, kq_scale, il);
- }
- 
- void llm_graph_context::build_dense_out(
-     ggml_tensor * dense_2,
+     // AMD FA wins decode, while the decomposed graph wins long prefill for the
+     // measured head sizes.
+     const char * metal_simd_width = getenv("TOSH_METAL_SIMD_WIDTH");
+     const bool measured_head_size =
+         q->ne[0] == 64 || q->ne[0] == 128 || q->ne[0] == 256 || q->ne[0] == 512;
+     // Head 64/128 beat the decomposed route at every depth on both wave widths; bias
 diff --git a/src/llama-tosh-dmoe.cpp b/src/llama-tosh-dmoe.cpp
-index 56f85f742..91d983344 100644
+index 36001dc4a..91d983344 100644
 --- a/src/llama-tosh-dmoe.cpp
 +++ b/src/llama-tosh-dmoe.cpp
-@@ -20,50 +20,52 @@
+@@ -20,46 +20,52 @@
  #include <cstdlib>
  #include <cstring>
  #include <fstream>
@@ -675,16 +703,13 @@ index 56f85f742..91d983344 100644
  #define DMOE_PAUSE() do {} while (0)
  #endif
  
--static std::unordered_map<const ggml_tensor *, llama_tosh_dmoe_layer> g_layers;
 +// by layer: the passes of a looped model read the same expert banks, each with its own arena and residency
 +static std::unordered_map<int, llama_tosh_dmoe_layer> g_layers;
  
--const llama_tosh_dmoe_layer * llama_tosh_dmoe_layer_of(const ggml_tensor * gate_exps) {
 +const llama_tosh_dmoe_layer * llama_tosh_dmoe_layer_of(const ggml_tensor * gate_exps, int il) {
      if (g_layers.empty() || gate_exps == nullptr) {
          return nullptr;
      }
--    const auto it = g_layers.find(gate_exps);
 +    const auto it = g_layers.find(il);
      return it == g_layers.end() ? nullptr : &it->second;
  }
@@ -699,7 +724,6 @@ index 56f85f742..91d983344 100644
  void llama_tosh_dmoe_context_closed() {}
  void llama_tosh_dmoe_shutdown() {}
  bool llama_tosh_dmoe_observe_prefill() { return false; }
--bool llama_tosh_dmoe_accept(const llama_tosh_dmoe_layer *, int, float, float, bool, bool) { return false; }
 +bool llama_tosh_dmoe_accept(const llama_tosh_dmoe_layer *, int, float, float, bool, bool, const ggml_tensor *) { return false; }
  int  llama_tosh_dmoe_rare_rows() { return 0; }
  int  llama_tosh_dmoe_rare_tail() { return 0; }
@@ -709,7 +733,7 @@ index 56f85f742..91d983344 100644
  
  namespace {
  
-@@ -76,24 +78,26 @@ static double us_since(clk::time_point t0) {
+@@ -72,22 +78,26 @@ static double us_since(clk::time_point t0) {
  // The canonical bank of one layer, read in place by the host executor.
  struct host_bank {
      const ggml_tensor * gate = nullptr;
@@ -718,7 +742,6 @@ index 56f85f742..91d983344 100644
      bool fused = false;             // gate holds gate and up, one after the other, and up is null
      // per-expert gate/up biases, copied at load; the down bias is added on the GPU after the join
      std::vector<float> gate_b, up_b;
--    // activation the graph registered for this layer: -1 none yet, 0 silu, 1 swiglu_oai, 2 gelu
 +    // activation the graph registered for this layer: -1 none yet, 0 silu, 1 swiglu_oai, 2 gelu, 3 situ
      std::atomic<int> act{-1};
      float alpha = 0.0f, limit = 0.0f;
@@ -728,7 +751,6 @@ index 56f85f742..91d983344 100644
      std::vector<float> router, router_b;
      host_bank() = default;
      host_bank(const host_bank & o) : gate(o.gate), up(o.up), down(o.down), fused(o.fused), gate_b(o.gate_b), up_b(o.up_b),
--        act(o.act.load()), alpha(o.alpha), limit(o.limit), router(o.router), router_b(o.router_b) {}
 +        act(o.act.load()), alpha(o.alpha), limit(o.limit), gate_up_s(o.gate_up_s), router(o.router), router_b(o.router_b) {}
  };
  
@@ -738,7 +760,7 @@ index 56f85f742..91d983344 100644
      return dmoe_gate(L) && L.ffn_down_exps && (L.ffn_gate_exps ? L.ffn_up_exps != nullptr : L.ffn_up_exps == nullptr);
  }
  
-@@ -219,22 +223,29 @@ struct executor {
+@@ -213,21 +223,29 @@ struct executor {
          for (int c; (c = next1.fetch_add(1, std::memory_order_relaxed)) < n_grp*c1; ) {
              const int i0 = grp[c/c1], i1 = grp[c/c1 + 1];
              const miss & m = misses[i0];
@@ -755,7 +777,6 @@ index 56f85f742..91d983344 100644
 +                su *= gus;
                  if (gb) sg += gb[r];
                  if (ub) su += ub[r];
--                if (act == 1) {
 +                if (act == 3) {
 +                    // the form the graph builds: beta*tanh(g/beta)*sigmoid(g) * lb*tanh(u/lb)
 +                    const float a = bank->alpha*tanhf(sg/bank->alpha)/(1.0f + expf(-sg));
@@ -769,7 +790,7 @@ index 56f85f742..91d983344 100644
                      // the tanh form ggml_geglu uses
                      hr[r] = 0.5f*sg*(1.0f + tanhf(0.7978845608f*sg*(1.0f + 0.044715f*sg*sg)))*su;
                  } else {
-@@ -1491,29 +1502,37 @@ static void dmoe_report_at_exit() {
+@@ -1484,26 +1502,37 @@ static void dmoe_report_at_exit() {
          if (g_policy) {
              g_policy->report(tosh_dmoe_tick());
          }
@@ -778,7 +799,6 @@ index 56f85f742..91d983344 100644
  
  }
  
--bool llama_tosh_dmoe_accept(const llama_tosh_dmoe_layer * dl, int act, float alpha, float limit, bool gate_b, bool up_b) {
 +bool llama_tosh_dmoe_accept(const llama_tosh_dmoe_layer * dl, int act, float alpha, float limit, bool gate_b, bool up_b,
 +                            const ggml_tensor * gate_up_s) {
      if (g_exec == nullptr || dl == nullptr || dl->il < 0 || dl->il >= (int) g_exec->banks.size()) {
@@ -788,11 +808,9 @@ index 56f85f742..91d983344 100644
      if (b.gate == nullptr || gate_b != !b.gate_b.empty() || up_b != !b.up_b.empty()) {
          return false;
      }
--    if (act < 0 || act > 2 || (act == 1 && !(alpha > 0.0f && limit > 0.0f))) {
 +    if (act < 0 || act > 3 || (act == 1 && !(alpha > 0.0f && limit > 0.0f)) || (act == 3 && !(alpha > 0.0f))) {
          return false;
      }
--    // graphs are built on one thread; the first one fixes the layer's activation
 +    if (gate_up_s != nullptr && (!b.fused || gate_up_s->type != GGML_TYPE_F32 || ggml_nelements(gate_up_s) != b.gate->ne[2])) {
 +        return false;
 +    }
@@ -810,7 +828,7 @@ index 56f85f742..91d983344 100644
  }
  
  int llama_tosh_dmoe_rare_rows() {
-@@ -1706,16 +1725,25 @@ static void dmoe_init_or_off(std::vector<llama_layer> & layers, const llama_hpar
+@@ -1696,17 +1725,25 @@ static void dmoe_init_or_off(std::vector<llama_layer> & layers, const llama_hpar
  
  // TOSH_DMOE_CACHE_MIB=auto: the arena waits for the context, so it is what the card has left
  static std::vector<llama_layer> * g_defer_layers = nullptr;
@@ -822,7 +840,7 @@ index 56f85f742..91d983344 100644
 +    // the passes of a looped model read every expert of the banks they share in one graph, more than a bounded cache holds
 +    if (tosh_hostcache_on()) {
 +        std::unordered_set<const ggml_tensor *> seen;
-+        for (const llama_layer & L : layers) {
+         for (const llama_layer & L : layers) {
 +            if (dmoe_gate(L) != nullptr && !seen.insert(dmoe_gate(L)).second) {
 +                throw std::runtime_error("DMOE_UNSUPPORTED_MODEL: the layers of this model share their expert banks, which the bounded host cache cannot hold");
 +            }
@@ -836,7 +854,7 @@ index 56f85f742..91d983344 100644
      }
      if (path == nullptr && strcmp(cache_mib, "auto") == 0) {
          g_defer_layers  = &layers;
-@@ -1963,17 +1991,17 @@ static void dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & h
+@@ -1954,16 +1991,17 @@ static void dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & h
              const int e = resident[il][s];
              for (auto [bank, arena] : { std::pair{ dmoe_gate(L), dl.arena_gate }, { L.ffn_up_exps, dl.arena_up }, { L.ffn_down_exps, dl.arena_down } }) {
                  if (bank == nullptr) continue;
@@ -845,7 +863,6 @@ index 56f85f742..91d983344 100644
          }
          ggml_backend_tensor_set(dl.residency, slot_of[il].data(), 0, sizeof(int32_t)*n_expert);
          n_resident += resident[il].size();
--        g_layers[dmoe_gate(L)] = dl;
 +        g_layers[il] = dl;
      }
  
@@ -855,7 +872,7 @@ index 56f85f742..91d983344 100644
      const ggml_type at = ggml_get_type_traits_cpu(ex->banks[made.front().first].gate->type)->vec_dot_type;
      ex->act_q_row = ggml_row_size(at, ex->n_embd);
      ex->h_q_row   = ggml_row_size(GGML_TYPE_F32, ex->n_ff);   // wide enough for any down vec_dot_type
-@@ -2038,17 +2066,17 @@ static void dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & h
+@@ -2028,16 +2066,17 @@ static void dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & h
          pol->vmask_sync.assign(n_layer, 0);
          pol->full.assign(n_layer, 7);
          for (int il = 0; il < n_layer; ++il) {
@@ -864,7 +881,6 @@ index 56f85f742..91d983344 100644
          pol->layers.assign(n_layer, nullptr);
          pol->free_list.resize(n_layer);
          for (auto & [il, dl] : made) {
--            pol->layers[il] = &g_layers[dmoe_gate(layers[il])];
 +            pol->layers[il] = &g_layers[il];
              for (int s = quota - 1; s >= 0; --s) pol->free_list[il].push_back(s);
          }
@@ -874,7 +890,7 @@ index 56f85f742..91d983344 100644
          pol->resident_slot.assign(nk, -1);
          pol->pending.assign(nk, 0);
          pol->evicted_tick.assign(nk, 0);
-@@ -2066,17 +2094,17 @@ static void dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & h
+@@ -2055,16 +2094,17 @@ static void dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & h
                  __func__, quota, pol->decay, pol->budget);
      }
  
@@ -883,7 +899,6 @@ index 56f85f742..91d983344 100644
      g_fixed_slots = slot_of;
      for (auto & [il, dl] : made) {
          const llama_layer & L = layers[il];
--        g_layer_by_il[il] = &g_layers[dmoe_gate(L)];
 +        g_layer_by_il[il] = &g_layers[il];
          g_bank_refs[dmoe_gate(L)->data] = { il, 0, dmoe_gate(L) };
          if (L.ffn_up_exps) g_bank_refs[L.ffn_up_exps->data] = { il, 1, L.ffn_up_exps };
@@ -894,10 +909,10 @@ index 56f85f742..91d983344 100644
      }
  
 diff --git a/src/llama-tosh-dmoe.h b/src/llama-tosh-dmoe.h
-index 2ae3adf06..125453523 100644
+index 751996a79..125453523 100644
 --- a/src/llama-tosh-dmoe.h
 +++ b/src/llama-tosh-dmoe.h
-@@ -19,18 +19,20 @@ struct llama_tosh_dmoe_layer {
+@@ -19,16 +19,20 @@ struct llama_tosh_dmoe_layer {
  
      int n_slots = 0;
  };
@@ -906,8 +921,6 @@ index 2ae3adf06..125453523 100644
  void llama_tosh_dmoe_init(std::vector<llama_layer> & layers, const llama_hparams & hparams);
  
  // Whether the host executor can run this layer's experts: act 0 is silu, 1 swiglu_oai(alpha, limit), 2 gelu,
--// and the gate/up biases the graph adds must be the ones copied at load.
--bool llama_tosh_dmoe_accept(const llama_tosh_dmoe_layer * dl, int act, float alpha, float limit, bool gate_b, bool up_b);
 +// 3 situ(beta, linear beta), the gate/up biases the graph adds must be the ones copied at load, and a fused
 +// bank may carry one gate/up scale per expert.
 +bool llama_tosh_dmoe_accept(const llama_tosh_dmoe_layer * dl, int act, float alpha, float limit, bool gate_b, bool up_b,
@@ -920,7 +933,7 @@ index 2ae3adf06..125453523 100644
  // the host (TOSH_DMOE_RARE_ROWS); 0 when off. Only batches the GPU takes, from the offload size.
  int llama_tosh_dmoe_rare_rows();
  // the last tokens of a chunk keep their experts on the GPU, where prefill can make them resident
-@@ -44,10 +46,10 @@ void llama_tosh_dmoe_budget(size_t gpu_bytes);
+@@ -42,8 +46,10 @@ void llama_tosh_dmoe_budget(size_t gpu_bytes);
  // A context created while no other is alive may resize an automatic arena; contexts are counted.
  bool llama_tosh_dmoe_rebudget_possible();
  void llama_tosh_dmoe_context_opened();
@@ -929,23 +942,22 @@ index 2ae3adf06..125453523 100644
  // Stops the host executor and the residency policy before the model's buffers go away.
  void llama_tosh_dmoe_shutdown();
  
--// The mixed-execution state for the layer whose gate bank is `gate_exps`, or null.
--const llama_tosh_dmoe_layer * llama_tosh_dmoe_layer_of(const ggml_tensor * gate_exps);
 +// The mixed-execution state for layer `il`, whose gate bank is `gate_exps`, or null.
 +const llama_tosh_dmoe_layer * llama_tosh_dmoe_layer_of(const ggml_tensor * gate_exps, int il);
 diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 3e43ef418..6af5f8be3 100644
+index 87cb21a3d..9c068595c 100644
 --- a/src/models/inkling2.cpp
 +++ b/src/models/inkling2.cpp
-@@ -1,12 +1,33 @@
-+#include <algorithm>
-+#include <cstdlib>
-+#include <cstring>
+@@ -1,12 +1,34 @@
  #include "models.h"
  #include "../llama-memory-hybrid-iswa.h"
  
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++
 +// the Metal backend on a 64-lane GPU (AMD GCN/Vega) does not run a mul_mat with few columns, which would put whole
-+// layers on the CPU; the graph below avoids those shapes only there, every other device keeps the plain form.
++// layers on the CPU; the graph avoids those shapes only there, every other device keeps the plain form.
 +// the width is measured by the Metal backend when it opens the device, see ggml-metal-device.m
 +static bool inkling2_wave64() {
 +    const char * simd_width = getenv("TOSH_METAL_SIMD_WIDTH");
@@ -953,8 +965,8 @@ index 3e43ef418..6af5f8be3 100644
 +}
 +
  void llama_model_inkling2::load_arch_hparams(llama_model_loader & ml) {
-+    // an early looped GGUF layout (arch inkling2 with num_loops and loop.core_start/core_end, every pass listed in block_count)
-+    // is not the inkling2_loop layout: its loop tensors are named differently, so say so instead of failing on a missing blk.N
++    // an early looped GGUF layout (arch inkling2 with num_loops, every pass listed in block_count) is not the
++    // inkling2_loop layout: its loop tensors are named differently, so say so instead of failing on a missing blk.N
 +    uint32_t n_loops = 0;
 +    if (arch == LLM_ARCH_INKLING2 && ml.get_key(LLM_KV_NUM_LOOPS, n_loops, false)) {
 +        throw std::runtime_error(format(
@@ -971,28 +983,27 @@ index 3e43ef418..6af5f8be3 100644
      // relative-position bias, and the log-scaled positions of the full-attention layers
      ml.get_key(LLM_KV_ATTENTION_RELATIVE_LENGTH, hparams.n_relative);
      ml.get_key(LLM_KV_ATTENTION_RELATIVE_EXTENT, hparams.n_relative_extent);
-@@ -182,17 +203,30 @@ ggml_tensor * llama_model_inkling2::graph::mix(const std::vector<ggml_tensor *>
-     }
-     states = ggml_rms_norm(ctx0, states, 1e-6f);
+@@ -197,17 +219,29 @@ ggml_tensor * llama_model_inkling2::graph::mix(const std::vector<ggml_tensor *>
  
-     ggml_tensor * queries = ggml_repeat(ctx0, query, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, query->ne[1], n_tokens));
+     // one token needs no copy of the queries
+     ggml_tensor * queries = n_tokens == 1 ? query :
+         ggml_repeat(ctx0, query, ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd, query->ne[1], n_tokens));
  
      ggml_tensor * scores = ggml_mul_mat(ctx0, states, queries);
      scores = ggml_soft_max_ext(ctx0, scores, nullptr, 1.0f/sqrtf(n_embd), 0.0f);
  
--    return ggml_mul_mat(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, states)), scores);
+-    return ggml_mul_mat(ctx0, scores, ggml_cont(ctx0, ggml_transpose(ctx0, states))); // [n_queries, n_embd, n_tokens]
 +    if (!inkling2_wave64()) {
-+        return ggml_mul_mat(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, states)), scores);
++        return ggml_mul_mat(ctx0, scores, ggml_cont(ctx0, ggml_transpose(ctx0, states))); // [n_queries, n_embd, n_tokens]
 +    }
 +
-+    // weighted sum over the blocks as mul + sum_rows, one query at a time: a mul_mat with so few columns (n_blocks)
++    // the weighted sum over the blocks as mul + sum_rows, one query at a time: a mul_mat with so few columns (n_blocks)
 +    // is not run by the wave64 Metal backend and forces a CPU split in every layer
 +    ggml_tensor * out = nullptr;
 +    for (int64_t q = 0; q < scores->ne[1]; ++q) {
 +        ggml_tensor * sq = ggml_view_3d(ctx0, scores, 1, scores->ne[0], n_tokens, scores->nb[0], scores->nb[2], q*scores->nb[1]);
-+        ggml_tensor * w  = ggml_sum_rows(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, ggml_mul(ctx0, states, sq))));
-+        w = ggml_reshape_3d(ctx0, w, n_embd, 1, n_tokens);
-+        out = out ? ggml_concat(ctx0, out, w, 1) : w;
++        ggml_tensor * w  = ggml_sum_rows(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, ggml_mul(ctx0, states, sq)))); // [1, n_embd, n_tokens]
++        out = out ? ggml_concat(ctx0, out, w, 0) : w;
 +    }
 +    return out;
  }
@@ -1003,43 +1014,27 @@ index 3e43ef418..6af5f8be3 100644
          ggml_tensor * cur,
          ggml_tensor * weight,
          ggml_tensor * dynamic,
-@@ -349,25 +383,37 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
-         ggml_tensor * rel_pos = is_swa ? inp->self_rel_pos_swa : inp->self_rel_pos;
+@@ -368,17 +402,22 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
  
-         const int64_t n_stream = (is_swa ? attn->self_attn_mask_swa.raw : attn->self_attn_mask.raw)->ne[3];
-         const int64_t n_kv     = rel_pos->ne[0];
+         cb(Qcur, "Qcur", il);
+         cb(Kcur, "Kcur", il);
+         cb(Vcur, "Vcur", il);
+         cb(Rcur, "Rcur", il);
  
          ggml_tensor * sinks = build_lora_mm(layer.attn_sink_proj, inputs[0]);
  
-         // project r on the bias table first, then gather by distance: only the gathered bias is n_kv x n_tokens x n_head
--        ggml_tensor * table = ggml_mul_mat(ctx0, ggml_pad(ctx0, layer.attn_rel_bias, 0, 1, 0, 0), Rcur);
-+        // on a wave64 device both operands are zero-padded to 64 columns: the Metal backend does not run a mul_mat with fewer
-+        // (n_relative is 16), which would put the whole layer's bias projection on the CPU
-+        // (other devices keep the plain mul_mat on the table padded by one row)
-+        const int64_t n_pad = inkling2_wave64() ? std::max<int64_t>(0, 64 - hparams.n_relative) : 0;
-+        ggml_tensor * table = ggml_mul_mat(ctx0,
+-        ggml_tensor * bias = ggml_mul_mat(ctx0, ggml_pad(ctx0, layer.attn_rel_bias, 0, 1, 0, 0), Rcur);
++        // on a wave64 device both operands are zero-padded to 64 columns: the Metal backend does not run a mul_mat with
++        // fewer (n_relative is 16), which would put the bias projection of every layer on the CPU
++        const int64_t n_pad = inkling2_wave64() ? std::max<int64_t>(0, 64 - (int64_t) hparams.n_relative) : 0;
++        ggml_tensor * bias = ggml_mul_mat(ctx0,
 +                ggml_pad(ctx0, layer.attn_rel_bias, n_pad, 1, 0, 0),
 +                n_pad > 0 ? ggml_pad(ctx0, Rcur, n_pad, 0, 0, 0) : Rcur);
  
          // the sink logit t is per query: exp(s - t)/(1 + sum(exp(s - t))) = exp(s)/(exp(t) + sum(exp(s))), with a zero sink
-         table = ggml_sub(ctx0, table, ggml_reshape_3d(ctx0, sinks, 1, n_head, n_tokens));
-         table = ggml_cont(ctx0, ggml_permute(ctx0, table, 1, 0, 2, 3));
+         bias = ggml_sub(ctx0, bias, ggml_reshape_3d(ctx0, sinks, 1, n_head, n_tokens));
  
-         ggml_tensor * kq_b = ggml_get_rows(ctx0, table, rel_pos);
-         kq_b = ggml_reshape_4d(ctx0, kq_b, n_head, n_kv, n_tokens/n_stream, n_stream);
--        kq_b = ggml_cont(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3));
-+        // with flash attention the bias is folded into an F16 mask: convert while permuting (a strided copy), so the
-+        // permuted F32 copy of the whole n_kv x n_tokens x n_head bias is never materialized
-+        // this saving (~416 MiB of compute buffer) only exists with flash attention (on wave64 Metal: TOSH_FA_AMD=1);
-+        // without it the bias stays F32. the projected rows are clamped by attn_rel_clip (see clip() above), which
-+        // keeps the bias small for the F16 add; not proven to be bounded for arbitrary weights, only checked by PPL/output
-+        kq_b = cparams.flash_attn ? ggml_cast(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3), GGML_TYPE_F16)
-+                                  : ggml_cont(ctx0, ggml_permute(ctx0, kq_b, 2, 0, 1, 3));
-         cb(kq_b, "kq_b", il);
- 
-         sinks = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_head), 0.0f);
- 
-         cur = build_attn(inp,
-                 nullptr, nullptr, nullptr,
-                 Qcur, Kcur, Vcur, kq_b, sinks, 1.0f/sqrtf(n_embd_head), il);
- 
+         // one zero tensor per head count for the whole graph
+         ggml_tensor *& zero = zero_sinks[n_head];
+         if (!zero) {
+             zero = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, n_head), 0.0f);

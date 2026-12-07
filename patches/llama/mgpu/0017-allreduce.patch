@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-backend-meta.cpp b/ggml/src/ggml-backend-meta.cpp
-index d87451559..d1d78d147 100644
+index 83bbeda5b9..71418f805b 100644
 --- a/ggml/src/ggml-backend-meta.cpp
 +++ b/ggml/src/ggml-backend-meta.cpp
-@@ -2927,16 +2927,34 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
+@@ -3083,16 +3083,34 @@ static enum ggml_status ggml_backend_meta_graph_compute(ggml_backend_t backend,
                      auto & bcj = backend_ctx->backend_configs[j];
                      ggml_cgraph * cgraph_ij = bcj.cgraphs[i].cgraph_main;
                      nodes.push_back(cgraph_ij->nodes[cgraph_ij->n_nodes-1]);
@@ -38,7 +38,7 @@ index d87451559..d1d78d147 100644
      }
      return GGML_STATUS_SUCCESS;
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.h b/ggml/src/ggml-metal/ggml-metal-context.h
-index bdc7fcb78..ea366a643 100644
+index bdc7fcb787..ea366a643b 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.h
 +++ b/ggml/src/ggml-metal/ggml-metal-context.h
 @@ -13,37 +13,69 @@ extern "C" {
@@ -112,7 +112,7 @@ index bdc7fcb78..ea366a643 100644
  ggml_metal_event_t ggml_metal_get_ev_cpy(ggml_metal_t ctx);
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index bd3d5e72d..1dc60717d 100644
+index b51e4f1eb4..ca786e1cbe 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -253,19 +253,38 @@ struct ggml_metal {
@@ -721,7 +721,7 @@ index bd3d5e72d..1dc60717d 100644
 +
      for (int i = 0; i < gf->n_nodes; i++) {
          const struct ggml_tensor * node = gf->nodes[i];
-     if (tosh_mgpu_trace()) atomic_fetch_add(&g_tr_signals, 1);
+         if (tosh_mgpu_trace()) atomic_fetch_add(&g_tr_signals, 1);
 +bool ggml_metal_add_inplace_async(ggml_metal_t ctx, struct ggml_tensor * acc, const struct ggml_tensor * add) {
 +    return ggml_metal_add_inplace_into(ctx, nil, acc, add);
 +}
@@ -849,7 +849,7 @@ index bd3d5e72d..1dc60717d 100644
          ggml_metal_encoder_set_buffer  (enc, bid_add, 2);
          ggml_metal_encoder_set_buffer  (enc, bid_acc, 3);
  
-@@ -2107,134 +2303,1027 @@ bool ggml_metal_add_inplace_supported(ggml_metal_t ctx, const struct ggml_tensor
+@@ -2107,136 +2303,1027 @@ bool ggml_metal_add_inplace_supported(ggml_metal_t ctx, const struct ggml_tensor
              nth *= 2;
          }
  
@@ -1261,8 +1261,8 @@ index bd3d5e72d..1dc60717d 100644
 +    @autoreleasepool {
 +        id<MTLCommandBuffer> cmd_buf = ggml_metal_cmd_buf_continue(ctx_self);
 +
-+        if (seq > 2 && !ggml_metal_collective_nowait()) {
-+            if (tosh_mgpu_trace()) atomic_fetch_add(&g_tr_waits, 1);
+         if (seq > 2 && !ggml_metal_collective_nowait()) {
+             if (tosh_mgpu_trace()) atomic_fetch_add(&g_tr_waits, 1);
 +            [cmd_buf encodeWaitForEvent:link_out->ev_x_done value:seq - 2];
 +        }
 +
@@ -1878,10 +1878,10 @@ index bd3d5e72d..1dc60717d 100644
      if (v < 0) {
          const char * s = TOSH_ENV("TOSH_MGPU_MERGE");
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index f648d3c4c..39cc4eba1 100644
+index 270c037e53..f056ba3f8d 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -3123,16 +3123,54 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one(ggml_met
+@@ -3207,16 +3207,54 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_bin_one(ggml_met
          res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
  
          ggml_metal_cv_free(cv);
@@ -1937,10 +1937,10 @@ index f648d3c4c..39cc4eba1 100644
      const bool is_c4 = op->src[0]->ne[0] % 4 == 0;
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 3997cfa45..8d3a64316 100644
+index 73ea557984..fbd4ffdac1 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -166,16 +166,18 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_fwht_fuse
+@@ -167,16 +167,18 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_fwht_fuse
  
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_top_k             (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_top_k_radix       (ggml_metal_library_t lib, const struct ggml_tensor * op);
@@ -1960,7 +1960,7 @@ index 3997cfa45..8d3a64316 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_1d (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_2d (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index b94b901d6..88bb15854 100644
+index 7790d73c3c..f2bd0b4c31 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -6,16 +6,20 @@
@@ -1984,7 +1984,7 @@ index b94b901d6..88bb15854 100644
  // note: can be overridden with GGML_METAL_DEVICES env to simulate virtual devices
  static int g_devices = 1;
  
-@@ -607,26 +611,35 @@ static void ggml_backend_metal_set_tensor_async(ggml_backend_t backend, ggml_ten
+@@ -611,26 +615,35 @@ static void ggml_backend_metal_set_tensor_async(ggml_backend_t backend, ggml_ten
  }
  
  static void ggml_backend_metal_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
@@ -2021,7 +2021,7 @@ index b94b901d6..88bb15854 100644
      if (!ggml_backend_buffer_is_metal(src->buffer) || !ggml_backend_buffer_is_metal(dst->buffer)) {
          return false;
      }
-@@ -1068,17 +1081,74 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
+@@ -1073,17 +1086,74 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
  // graph submission per device on each of those adds; here the copy and the add are issued
  // directly, which is what the CUDA and SYCL backends already do for themselves.
  struct ggml_backend_metal_comm_context {
@@ -2096,7 +2096,7 @@ index b94b901d6..88bb15854 100644
          offset--;
      }
      return offset;
-@@ -1107,32 +1177,52 @@ static void * ggml_backend_metal_comm_init(ggml_backend_t * backends, size_t n_b
+@@ -1112,32 +1182,52 @@ static void * ggml_backend_metal_comm_init(ggml_backend_t * backends, size_t n_b
      }
  
      auto * comm_ctx = new ggml_backend_metal_comm_context;
@@ -2149,7 +2149,7 @@ index b94b901d6..88bb15854 100644
  // It exists for one measurement: what tensor-split decode would cost if communication were free.
  static bool ggml_backend_metal_comm_allreduce_noop(void) {
      static int v = -1;
-@@ -1151,31 +1241,52 @@ static bool ggml_backend_metal_comm_allreduce_tensor(void * comm_ctx_v, ggml_ten
+@@ -1156,31 +1246,52 @@ static bool ggml_backend_metal_comm_allreduce_tensor(void * comm_ctx_v, ggml_ten
      if (ggml_backend_metal_comm_allreduce_noop()) {
          return true;
      }
@@ -2202,7 +2202,7 @@ index b94b901d6..88bb15854 100644
          if (comm_ctx->tmp_size[k] < size) {
              ggml_backend_buffer_t buf = ggml_backend_alloc_buffer(comm_ctx->backends[k/n_steps], size);
              if (buf == nullptr) {
-@@ -1200,76 +1311,345 @@ static bool ggml_backend_metal_comm_allreduce_tensor(void * comm_ctx_v, ggml_ten
+@@ -1205,76 +1316,345 @@ static bool ggml_backend_metal_comm_allreduce_tensor(void * comm_ctx_v, ggml_ten
          tmp[i].src[0]    = nullptr;
          tmp[i].src[1]    = nullptr;
      };
@@ -2549,7 +2549,7 @@ index b94b901d6..88bb15854 100644
      if (strcmp(name, "ggml_backend_comm_free") == 0) {
          return (void *)ggml_backend_metal_comm_free;
 diff --git a/ggml/src/ggml-metal/kernels/binbcast.metal b/ggml/src/ggml-metal/kernels/binbcast.metal
-index e125b7a03..3d05a2adf 100644
+index 34e5cac380..7ded5c49df 100644
 --- a/ggml/src/ggml-metal/kernels/binbcast.metal
 +++ b/ggml/src/ggml-metal/kernels/binbcast.metal
 @@ -165,16 +165,20 @@ kernel void kernel_bin_fuse_impl(
@@ -2566,10 +2566,10 @@ index e125b7a03..3d05a2adf 100644
 +// on these cards - see .bench/bf16-stage/fault-hunt.md.)
 +template [[host_name("kernel_bin_fuse_f32_f16_f32")]]   kernel kernel_bin_fuse_t kernel_bin_fuse_impl<float,  half,   float>;
  
- kernel void kernel_add_id(
-         constant ggml_metal_kargs_add_id & args,
+ template<typename T1>
+ kernel void kernel_bin_fuse_f8_e4m3(
+         constant ggml_metal_kargs_bin & args,
          device const char * src0,
          device const char * src1,
-         device const char * src2,
          device       char * dst,
          uint3   tgpig[[threadgroup_position_in_grid]],

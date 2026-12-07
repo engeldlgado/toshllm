@@ -1,5 +1,5 @@
 diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
-index 715a281eb..2cf60106e 100644
+index 99dd38e4d..a4999a146 100644
 --- a/common/tosh-plan.cpp
 +++ b/common/tosh-plan.cpp
 @@ -57,16 +57,18 @@ struct moe_info {
@@ -107,25 +107,7 @@ index 715a281eb..2cf60106e 100644
      if (mode_env == nullptr || strcmp(mode_env, "0") == 0 || strcmp(mode_env, "off") == 0) {
          return false;
      }
-@@ -543,16 +597,17 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
-         return false;
-     }
-     std::string force = (strcmp(mode_env, "1") == 0 || strcmp(mode_env, "auto") == 0) ? "" : mode_env;
-     // nodmoe: auto without mixed execution, the retry after the expert bank could not be locked
-     const bool no_dmoe = force == "nodmoe";
-     if (no_dmoe) force.clear();
- 
-     tosh_plan p;
-+    const moe_info mi = read_moe_info(params.model.path.c_str(), params.lazy_mode);
-     p.n_split = mi.n_split; p.model_mib = mi.total_mib; p.warm_floor_mib = mi.warm_floor_mib;
-     if (!mi.error.empty()) {
-         p.state = TOSH_PLAN_UNSUPPORTED; p.mode = "none";
-         p.plan_mode = TOSH_PLAN_MODE_UNSUPPORTED; p.code = tosh_plan_mode_name(p.plan_mode);
-         p.primary_reason = "SPLIT_GGUF_METADATA_ERROR"; p.limiting_resource = "METADATA";
-         p.limits = { "SPLIT_GGUF_METADATA_ERROR", "NO_SAFE_FALLBACK" };
-         p.reason = mi.error;
-         plan_emit(p);
-@@ -931,17 +986,30 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+@@ -919,17 +973,30 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
      if (sel) p.kv_mib = sel->kv_mib;
      if (p.plan_mode == TOSH_PLAN_MODE_FULL_HOST_DMOE || p.plan_mode == TOSH_PLAN_MODE_BOUNDED_DMOE) {
          if (p.coverage_state == "CONSTRAINED") p.warnings.push_back("COVERAGE_CONSTRAINED");
@@ -178,10 +160,10 @@ index 430f53fa4..1ddde0698 100644
  // Written to <TOSH_AUTO_PLAN_FILE>.actual; no-op when nothing was planned.
  void tosh_plan_report_load(const char * result, const char * detail = nullptr);
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index c9a32318e..1862a5c83 100644
+index a5cd59a99..f631e72ee 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -1186,16 +1186,18 @@ struct ggml_metal_device {
+@@ -1192,16 +1192,18 @@ struct ggml_metal_device {
      // which on AMD accumulates across long runs until transfers crawl
      id<MTLBuffer> stage_buf;
      NSRecursiveLock * stage_lock;   // recursive: a read batch holds it across stage_get calls
@@ -200,7 +182,7 @@ index c9a32318e..1862a5c83 100644
      // cached no-copy wraps of host memory regions used as blit sources, so
      // repeated uploads of the same weights don't churn kernel resources
      struct {
-@@ -3900,33 +3902,40 @@ static void ggml_metal_device_stage_batch_flush(ggml_metal_device_t dev) {
+@@ -3950,33 +3952,40 @@ static void ggml_metal_device_stage_batch_flush(ggml_metal_device_t dev) {
      [dev->stage_batch_enc endEncoding];
      [dev->stage_batch_cmd commit];
      [dev->stage_batch_cmd waitUntilCompleted];
@@ -241,7 +223,7 @@ index c9a32318e..1862a5c83 100644
  // a read batch drains every few MiB: larger batches wait less on a desktop host but copy out
  // of the staging buffer slower on a Xeon W one, and 4 MiB was the size that won on both
  static size_t ggml_metal_stage_batch_cap(void) {
-@@ -3941,25 +3950,31 @@ bool ggml_metal_device_stage_get(ggml_metal_device_t dev, struct ggml_metal_buff
+@@ -3991,25 +4000,31 @@ bool ggml_metal_device_stage_get(ggml_metal_device_t dev, struct ggml_metal_buff
          return false;
      }
  
@@ -274,10 +256,10 @@ index c9a32318e..1862a5c83 100644
              (typeof(dev->stage_batch_items[0])) { data, dev->stage_batch_used, size };
          dev->stage_batch_used += size;
 diff --git a/include/llama.h b/include/llama.h
-index a1fe18982..d69dd80de 100644
+index baf568c65..8405786e6 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -900,16 +900,19 @@ extern "C" {
+@@ -933,16 +933,19 @@ extern "C" {
  
  // work only with partial states, such as SWA KV cache or recurrent cache (e.g. Mamba)
  #define LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY 1
@@ -298,10 +280,10 @@ index a1fe18982..d69dd80de 100644
  
      LLAMA_API size_t llama_state_seq_get_data_ext(
 diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
-index 9213ac1dc..a7fe2f199 100644
+index 0af05571c..6ab2e96b4 100644
 --- a/src/llama-memory-recurrent.cpp
 +++ b/src/llama-memory-recurrent.cpp
-@@ -776,17 +776,16 @@ size_t llama_memory_recurrent::size_p_bytes() const {
+@@ -839,17 +839,16 @@ size_t llama_memory_recurrent::size_p_bytes() const {
              size_p_bytes += ggml_nbytes(p);
          }
      }
@@ -319,7 +301,7 @@ index 9213ac1dc..a7fe2f199 100644
      // Count the number of cells with the specified seq_id
      // Find all the ranges of cells with this seq id (or all, when -1)
      uint32_t cell_range_begin = size;
-@@ -853,17 +852,17 @@ void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq
+@@ -916,17 +915,17 @@ void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq
      for (const auto & range : cell_ranges_data) {
          cell_count_check += range.second - range.first;
      }
@@ -338,10 +320,10 @@ index 9213ac1dc..a7fe2f199 100644
      uint32_t cell_count;
      io.read(&cell_count, sizeof(cell_count));
  
-@@ -906,43 +905,75 @@ void llama_memory_recurrent::state_write_meta(llama_io_write_i & io, const std::
-                 for (auto seq_id : cell.seq_id) {
-                     io.write(&seq_id, sizeof(seq_id));
-                 }
+@@ -973,43 +972,75 @@ void llama_memory_recurrent::state_write_meta(llama_io_write_i & io, const std::
+ 
+             if (rs_replay) {
+                 io.write(&cell.rs_pend, sizeof(cell.rs_pend));
              }
          }
      }
@@ -394,9 +376,9 @@ index 9213ac1dc..a7fe2f199 100644
          io.write(&r_type_i, sizeof(r_type_i));
  
          // Write row size of R tensor
-         const uint64_t r_size_row = ggml_row_size(r_l[il]->type, hparams.n_embd_r());
+         const uint64_t r_size_row = r_l[il]->nb[1];
 -        io.write(&r_size_row, sizeof(r_size_row));
-+        const uint64_t r_size_row_w = r_small ? ggml_row_size(rs_save_type(), hparams.n_embd_r()) : r_size_row;
++        const uint64_t r_size_row_w = r_small ? ggml_row_size(rs_save_type(), r_l[il]->ne[0]) : r_size_row;
 +        io.write(&r_size_row_w, sizeof(r_size_row_w));
  
          // Write each logical cell row range. With pending recurrent rollback,
@@ -406,7 +388,7 @@ index 9213ac1dc..a7fe2f199 100644
              const size_t buf_size = range_size * r_size_row;
 -            io.write_tensor(r_l[il], range.first * r_size_row, buf_size);
 +            if (r_small) {
-+                rs_write_small(io, r_l[il], range.first * r_size_row, buf_size, hparams.n_embd_r());
++                rs_write_small(io, r_l[il], range.first * r_size_row, buf_size, r_l[il]->ne[0]);
 +            } else {
 +                io.write_tensor(r_l[il], range.first * r_size_row, buf_size);
 +            }
@@ -414,11 +396,11 @@ index 9213ac1dc..a7fe2f199 100644
  
          // the PLE conv history is a second recurrent row, so it has to travel with the first
          if (p_l[il] != nullptr) {
-             const uint64_t p_size_row = ggml_row_size(p_l[il]->type, hparams.ple_conv_state());
+             const uint64_t p_size_row = p_l[il]->nb[1];
              io.write(&p_size_row, sizeof(p_size_row));
  
              for (const auto & range : cell_ranges) {
-@@ -952,30 +983,37 @@ void llama_memory_recurrent::state_write_data(llama_io_write_i & io, const std::
+@@ -1019,30 +1050,37 @@ void llama_memory_recurrent::state_write_data(llama_io_write_i & io, const std::
          }
      }
  
@@ -459,7 +441,7 @@ index 9213ac1dc..a7fe2f199 100644
          for (uint32_t il = 0; il < n_layer; ++il) {
              // skip null layers (read_data will handle this by checking "r_l" and "s_l" for null)
              if (s_l[il] == nullptr) continue;
-@@ -1130,33 +1168,39 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
+@@ -1228,33 +1266,39 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
      for (uint32_t il = 0; il < n_layer; ++il) {
          // skip null layers
          if (r_l[il] == nullptr) continue;
@@ -478,10 +460,10 @@ index 9213ac1dc..a7fe2f199 100644
          // Read row size of key
          uint64_t r_size_row_ref;
          io.read(&r_size_row_ref, sizeof(r_size_row_ref));
-         const size_t r_size_row = ggml_row_size(r_l[il]->type, hparams.n_embd_r());
+         const size_t r_size_row = r_l[il]->nb[1];
 -        if (r_size_row != r_size_row_ref) {
 -            LLAMA_LOG_ERROR("%s: mismatched r row size (%zu != %zu, layer %d)\n", __func__, r_size_row, (size_t) r_size_row_ref, il);
-+        const size_t r_size_row_s = r_small ? ggml_row_size((ggml_type) r_type_i_ref, hparams.n_embd_r()) : r_size_row;
++        const size_t r_size_row_s = r_small ? ggml_row_size((ggml_type) r_type_i_ref, r_l[il]->ne[0]) : r_size_row;
 +        if (r_size_row_s != r_size_row_ref) {
 +            LLAMA_LOG_ERROR("%s: mismatched r row size (%zu != %zu, layer %d)\n", __func__, r_size_row_s, (size_t) r_size_row_ref, il);
              return false;
@@ -491,7 +473,7 @@ index 9213ac1dc..a7fe2f199 100644
              // Read and set the keys for the whole cell range
 -            io.read_tensor(r_l[il], head * r_size_row, cell_count * r_size_row);
 +            if (r_small) {
-+                rs_read_small(io, (ggml_type) r_type_i_ref, r_l[il], head * r_size_row, cell_count * r_size_row, hparams.n_embd_r());
++                rs_read_small(io, (ggml_type) r_type_i_ref, r_l[il], head * r_size_row, cell_count * r_size_row, r_l[il]->ne[0]);
 +            } else {
 +                io.read_tensor(r_l[il], head * r_size_row, cell_count * r_size_row);
 +            }
@@ -500,10 +482,10 @@ index 9213ac1dc..a7fe2f199 100644
          if (p_l[il] != nullptr) {
              uint64_t p_size_row_ref;
              io.read(&p_size_row_ref, sizeof(p_size_row_ref));
-             const size_t p_size_row = ggml_row_size(p_l[il]->type, hparams.ple_conv_state());
+             const size_t p_size_row = p_l[il]->nb[1];
              if (p_size_row != p_size_row_ref) {
                  LLAMA_LOG_ERROR("%s: mismatched ple row size (%zu != %zu, layer %d)\n", __func__, p_size_row, (size_t) p_size_row_ref, il);
-@@ -1173,34 +1217,40 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
+@@ -1271,34 +1315,40 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
          for (uint32_t il = 0; il < n_layer; ++il) {
              // skip null layers
              if (s_l[il] == nullptr) continue;
@@ -549,10 +531,10 @@ index 9213ac1dc..a7fe2f199 100644
              if (s_l[il] == nullptr) continue;
  
 diff --git a/src/llama-memory-recurrent.h b/src/llama-memory-recurrent.h
-index 6442fc1c1..59356d2bc 100644
+index f444b9b8e..ddaf3d8fc 100644
 --- a/src/llama-memory-recurrent.h
 +++ b/src/llama-memory-recurrent.h
-@@ -133,17 +133,17 @@ private:
+@@ -145,17 +145,17 @@ private:
  
      size_t total_size() const;
  
@@ -572,17 +554,17 @@ index 6442fc1c1..59356d2bc 100644
  
  class llama_memory_recurrent_context : public llama_memory_context_i {
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index a6059ab38..482495440 100644
+index 78d385ef7..717b6db71 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -340,31 +340,31 @@ struct server_slot {
- 
-     server_prompt prompt;
+@@ -354,31 +354,31 @@ struct server_slot {
  
      bool prompt_save(server_prompt_cache & prompt_cache) const {
          if (prompt.tokens.size() == 0) {
              return false;
          }
+ 
+         const int64_t t_start = ggml_time_us();
  
 -        const size_t cur_size_tgt =           llama_state_seq_get_size_ext(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_NONE);
 -        const size_t cur_size_dft = ctx_dft ? llama_state_seq_get_size_ext(ctx_dft, id, LLAMA_STATE_SEQ_FLAGS_NONE) : 0;
@@ -609,9 +591,9 @@ index a6059ab38..482495440 100644
              return false;
          }
  
-         return true;
-     }
-@@ -2776,18 +2776,18 @@ private:
+         SLT_TRC(*this, "prompt cache save took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
+ 
+@@ -2760,18 +2760,18 @@ private:
  
          cur.id_task = id_task;
  

@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index 764f8fa50..77e565c25 100644
+index ccf5be6ca..326b586c7 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -2644,16 +2644,24 @@ static struct ggml_metal_fb_residual_state * ggml_metal_fb_residual_get(ggml_met
@@ -28,7 +28,7 @@ index 764f8fa50..77e565c25 100644
          return false;
      }
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 48ccef458..781512448 100644
+index a7f315924..9420eeb95 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
 @@ -87,16 +87,18 @@ void ggml_metal_encoder_debug_group_pop (ggml_metal_encoder_t encoder);
@@ -51,7 +51,7 @@ index 48ccef458..781512448 100644
  void ggml_metal_encoder_dispatch_threadgroups(ggml_metal_encoder_t encoder, int tg0, int tg1, int tg2, int tptg0, int tptg1, int tptg2);
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index eb01f993a..a20a17142 100644
+index bd2a07f11..d507b8bee 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -121,16 +121,20 @@ struct ggml_metal_op {
@@ -75,7 +75,7 @@ index eb01f993a..a20a17142 100644
      // fixed op sequence starting at i0, for the fusions that are not in the table
      bool can_fuse(int i0, const ggml_op * ops, int n_ops) const {
          assert(use_fusion());
-@@ -434,17 +438,20 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+@@ -439,17 +443,20 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
          case GGML_OP_LEAKY_RELU:
          case GGML_OP_SQR:
          case GGML_OP_SQRT:
@@ -97,7 +97,7 @@ index eb01f993a..a20a17142 100644
          case GGML_OP_GLU:
              {
                  n_fuse = ggml_metal_op_glu(ctx, idx);
-@@ -993,20 +1000,116 @@ int ggml_metal_op_acc(ggml_metal_op_t ctx, int idx) {
+@@ -998,23 +1005,116 @@ int ggml_metal_op_acc(ggml_metal_op_t ctx, int idx) {
          nth *= 2;
      }
  
@@ -169,9 +169,9 @@ index eb01f993a..a20a17142 100644
 +    for (int i = 1; i < n_fuse; ++i) {
 +        if (!ggml_metal_op_concurrency_check(ctx, ctx->node(idx + i))) {
 +            ggml_metal_op_concurrency_reset(ctx);
-+            break;
-+        }
-+    }
+             break;
+         }
+     }
 +
 +    auto pipeline = ggml_metal_library_get_pipeline(ctx->lib, "tosh_gate_add_f32");
 +    if (!pipeline.pipeline) {
@@ -214,7 +214,7 @@ index eb01f993a..a20a17142 100644
          (ggml_get_unary_op(op) == GGML_UNARY_OP_SOFTPLUS || ggml_get_unary_op(op) == GGML_UNARY_OP_SIGMOID)) {
          int n = 1;
          const ggml_metal_fusion * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
-@@ -4026,16 +4129,21 @@ size_t ggml_metal_op_mul_mat_id_extra_ids(const ggml_tensor * op) {
+@@ -4139,16 +4239,21 @@ size_t ggml_metal_op_mul_mat_id_extra_ids(const ggml_tensor * op) {
      assert(op->op == GGML_OP_MUL_MAT_ID);
  
      const int64_t ne02 = op->src[0]->ne[2]; // n_expert
@@ -230,13 +230,13 @@ index eb01f993a..a20a17142 100644
 +    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
  }
  
- int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ static int ggml_metal_op_mul_mat_id_impl(ggml_metal_op_t ctx, int idx) {
      ggml_tensor * op = ctx->node(idx);
  
      ggml_metal_library_t lib = ctx->lib;
      ggml_metal_encoder_t enc = ctx->enc;
  
-@@ -7844,37 +7952,68 @@ static bool ggml_metal_tosh_topk_moe_fusion(ggml_metal_op_t ctx, int idx, ggml_m
+@@ -8114,37 +8219,68 @@ static bool ggml_metal_tosh_topk_moe_fusion(ggml_metal_op_t ctx, int idx, ggml_m
          return false;
      }
  
@@ -305,7 +305,7 @@ index eb01f993a..a20a17142 100644
  
      plan.logits = softmax->src[0];
      plan.ids    = argsort;
-@@ -7958,16 +8097,18 @@ int ggml_metal_op_tosh_topk_moe(ggml_metal_op_t ctx, int idx) {
+@@ -8228,16 +8364,18 @@ int ggml_metal_op_tosh_topk_moe(ggml_metal_op_t ctx, int idx) {
  
      auto pipeline = ggml_metal_library_get_pipeline_tosh_topk_moe(lib);
      if (!pipeline.pipeline) {
@@ -325,10 +325,10 @@ index eb01f993a..a20a17142 100644
      const size_t smem_f = GGML_PAD((2*n_expert + nth)*sizeof(float), 16);
      const size_t smem_i = GGML_PAD(nth*sizeof(int32_t), 16);
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
-index c663d180d..f7d5ec00f 100644
+index 462664f80..9d7de4c1c 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.h
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.h
-@@ -102,16 +102,17 @@ int ggml_metal_op_snake_fused       (ggml_metal_op_t ctx, int idx);
+@@ -109,16 +109,17 @@ int ggml_metal_op_snake_fused       (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_upscale           (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_pad               (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_pad_reflect_1d    (ggml_metal_op_t ctx, int idx);
@@ -347,10 +347,10 @@ index c663d180d..f7d5ec00f 100644
  int ggml_metal_op_opt_step_sgd      (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_count_equal       (ggml_metal_op_t ctx, int idx);
 diff --git a/ggml/src/ggml-metal/kernels/softmax.metal b/ggml/src/ggml-metal/kernels/softmax.metal
-index f969c39ee..86a3e925d 100644
+index 932b7551a..67965de91 100644
 --- a/ggml/src/ggml-metal/kernels/softmax.metal
 +++ b/ggml/src/ggml-metal/kernels/softmax.metal
-@@ -229,16 +229,18 @@ kernel void kernel_tosh_topk_moe_f32(
+@@ -297,16 +297,18 @@ kernel void kernel_tosh_topk_moe_f32(
          device const char * src_logits,
          device const char * src_bias,
          device       char * dst_weights,
@@ -369,7 +369,7 @@ index f969c39ee..86a3e925d 100644
      }
  
      const int ne = args.n_expert;
-@@ -346,22 +348,37 @@ kernel void kernel_tosh_topk_moe_f32(
+@@ -414,22 +416,37 @@ kernel void kernel_tosh_topk_moe_f32(
              const int e = si[0];
              ids[k]     = e;
              weights[k] = wt[e];
@@ -407,7 +407,8 @@ index f969c39ee..86a3e925d 100644
          float lmax = -INFINITY;
          for (int i = tiitg; i < nu; i += ntg) {
              lmax = max(lmax, weights[i]);
-@@ -402,8 +419,17 @@ kernel void kernel_tosh_topk_moe_f32(
+@@ -469,10 +486,21 @@ kernel void kernel_tosh_topk_moe_f32(
+ 
      if (args.scale != 1.0f) {
          for (int i = tiitg; i < nu; i += ntg) {
              weights[i] *= args.scale;
@@ -415,7 +416,8 @@ index f969c39ee..86a3e925d 100644
      }
  }
      }
-     threadgroup_barrier(mem_flags::mem_threadgroup);
++        ushort  sgitg[[simdgroup_index_in_threadgroup]],
++        ushort  tiisg[[thread_index_in_simdgroup]],
 +        ushort sgitg[[simdgroup_index_in_threadgroup]],
 +        ushort tiisg[[thread_index_in_simdgroup]],
 +        ushort sgitg[[simdgroup_index_in_threadgroup]],
@@ -425,6 +427,8 @@ index f969c39ee..86a3e925d 100644
 +        ushort sgitg[[simdgroup_index_in_threadgroup]],
 +        ushort sgitg[[simdgroup_index_in_threadgroup]],
 +        ushort sgitg[[simdgroup_index_in_threadgroup]],
+ template [[host_name("kernel_soft_max_short_f16")]] kernel kernel_soft_max_short_t kernel_soft_max_short<half>;
+ template [[host_name("kernel_soft_max_short_f32")]] kernel kernel_soft_max_short_t kernel_soft_max_short<float>;
 diff --git a/ggml/src/ggml-metal/kernels/tosh_moe.metal b/ggml/src/ggml-metal/kernels/tosh_moe.metal
 index 89467c892..04ea02cca 100644
 --- a/ggml/src/ggml-metal/kernels/tosh_moe.metal

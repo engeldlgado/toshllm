@@ -1,8 +1,8 @@
-diff --git a/tools/ui/src/lib/services/chat.service.ts b/tools/ui/src/lib/services/chat.service.ts
-index 2e5867a02..62f1e1c1f 100644
---- a/tools/ui/src/lib/services/chat.service.ts
-+++ b/tools/ui/src/lib/services/chat.service.ts
-@@ -474,16 +474,18 @@ export class ChatService {
+diff --git a/ui/apps/chat/src/lib/services/chat.service.ts b/ui/apps/chat/src/lib/services/chat.service.ts
+index 8586e345e..3cfa91639 100644
+--- a/ui/apps/chat/src/lib/services/chat.service.ts
++++ b/ui/apps/chat/src/lib/services/chat.service.ts
+@@ -514,16 +514,18 @@ export class ChatService {
  		if (conversationId) {
  			ChatService.saveStreamState(conversationId, 0, streamModel);
  		}
@@ -21,7 +21,7 @@ index 2e5867a02..62f1e1c1f 100644
  		let streamFinished = false;
  		let modelEmitted = false;
  		let idEmitted = false;
-@@ -627,21 +629,47 @@ export class ChatService {
+@@ -667,21 +669,47 @@ export class ChatService {
  							if (data === SSE_DONE_MARKER) {
  								streamFinished = true;
  
@@ -69,7 +69,7 @@ index 2e5867a02..62f1e1c1f 100644
  
  								const content = choice?.delta?.content;
  								const reasoningContent = choice?.delta?.reasoning_content;
-@@ -666,16 +694,24 @@ export class ChatService {
+@@ -706,16 +734,24 @@ export class ChatService {
  
  								if (timings) {
  									ChatService.notifyTimings(timings, promptProgress, onTimings);

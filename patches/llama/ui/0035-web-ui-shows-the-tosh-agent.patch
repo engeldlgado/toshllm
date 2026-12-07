@@ -1,40 +1,39 @@
-diff --git a/tools/ui/package-lock.json b/tools/ui/package-lock.json
-index fb2b68eaa..a0fbc9fe3 100644
---- a/tools/ui/package-lock.json
-+++ b/tools/ui/package-lock.json
-@@ -16,16 +16,17 @@
- 				"@codemirror/view": "6.43.15",
- 				"@eslint/compat": "1.4.1",
- 				"@eslint/js": "9.39.2",
+diff --git a/ui/apps/chat/package-lock.json b/ui/apps/chat/package-lock.json
+index 898fb4ba6..9d65612a8 100644
+--- a/ui/apps/chat/package-lock.json
++++ b/ui/apps/chat/package-lock.json
+@@ -22,16 +22,17 @@
+ 				"@eslint/js": "10.0.1",
+ 				"@ggml-org/llama-brand": "0.1.0",
+ 				"@ggml-org/llama-demo": "file:../../lib/demo",
  				"@internationalized/date": "3.12.2",
  				"@lezer/highlight": "1.2.5",
  				"@lucide/svelte": "1.46.0",
  				"@modelcontextprotocol/sdk": "1.32.1",
  				"@playwright/test": "1.56.1",
 +				"@protomaps/basemaps": "5.7.2",
- 				"@storybook/addon-a11y": "10.6.2",
- 				"@storybook/addon-docs": "10.6.2",
- 				"@storybook/addon-mcp": "10.6.2",
- 				"@storybook/addon-svelte-csf": "5.1.5",
- 				"@storybook/addon-vitest": "10.6.2",
- 				"@storybook/sveltekit": "10.6.2",
- 				"@sveltejs/adapter-static": "3.0.10",
- 				"@sveltejs/kit": "2.70.2",
-@@ -49,22 +50,24 @@
- 				"eslint-plugin-simple-import-sort": "^14.0.0",
- 				"eslint-plugin-storybook": "10.6.2",
- 				"eslint-plugin-svelte": "3.19.0",
+ 				"@storybook/addon-a11y": "10.6.6",
+ 				"@storybook/addon-docs": "10.6.6",
+ 				"@storybook/addon-mcp": "10.6.6",
+ 				"@storybook/addon-svelte-csf": "5.1.6",
+ 				"@storybook/addon-vitest": "10.6.6",
+ 				"@storybook/sveltekit": "10.6.6",
+ 				"@sveltejs/adapter-static": "4.0.1",
+ 				"@sveltejs/kit": "3.2.0",
+@@ -55,21 +56,23 @@
+ 				"eslint-plugin-perfectionist": "5.13.0",
+ 				"eslint-plugin-simple-import-sort": "14.0.0",
+ 				"eslint-plugin-storybook": "10.6.6",
+ 				"eslint-plugin-svelte": "3.24.1",
  				"fflate": "0.8.3",
  				"globals": "16.5.0",
  				"highlight.js": "11.11.1",
  				"http-server": "14.1.1",
- 				"llama-brand": "https://codeload.github.com/ggml-org/llama-brand/tar.gz/f05540643c1ca2a18d732ed6491c839686da9a3a",
 +				"maplibre-gl": "6.11.2",
- 				"mdast": "3.0.0",
  				"mdsvex": "0.12.7",
- 				"mermaid": "11.17.2",
  				"mode-watcher": "1.1.0",
  				"pdfjs-dist": "5.4.54",
+ 				"pele": "1.13.0",
  				"playwright": "1.56.1",
 +				"pmtiles": "4.5.0",
  				"prettier": "3.8.3",
@@ -45,27 +44,15 @@ index fb2b68eaa..a0fbc9fe3 100644
  				"rehype-stringify": "10.0.1",
  				"remark": "15.0.1",
  				"remark-breaks": "4.0.0",
-@@ -18419,11 +18422,290 @@
- 			"resolved": "https://registry.npmjs.org/zwitch/-/zwitch-2.0.4.tgz",
- 			"integrity": "sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==",
+@@ -1926,16 +1929,111 @@
+ 			"resolved": "https://registry.npmjs.org/@lucide/svelte/-/svelte-1.46.0.tgz",
+ 			"integrity": "sha512-Ru8jDjoCVLJ7J7pPRUdY+odSBV2BI6rj68JTmT+ENq/ZwYOPGPAiKVvKz+XLyAoK4HAwlRTzZHpsMvrHfsetqg==",
  			"dev": true,
- 			"license": "MIT",
- 			"funding": {
- 				"type": "github",
- 				"url": "https://github.com/sponsors/wooorm"
+ 			"license": "ISC",
+ 			"peerDependencies": {
+ 				"svelte": "^5"
  			}
-+		},
-+		"node_modules/@emnapi/core/node_modules/@emnapi/wasi-threads": {
-+			"version": "1.2.3",
-+			"resolved": "https://registry.npmjs.org/@emnapi/wasi-threads/-/wasi-threads-1.2.3.tgz",
-+			"integrity": "sha512-ELEBe8PsLvvJ6QMr0zLt8ffvOHW/dc1m3CEzNMg7aJUv3bMaoDtw2TXyDAwkYBuroxxuHEwhRTLJSe5sya547g==",
-+			"dev": true,
-+			"license": "MIT",
-+			"optional": true,
-+			"dependencies": {
-+				"tslib": "^2.4.0"
-+			}
-+		},
+ 		},
 +		"node_modules/@mapbox/jsonlint-lines-primitives": {
 +			"version": "2.0.3",
 +			"resolved": "https://registry.npmjs.org/@mapbox/jsonlint-lines-primitives/-/jsonlint-lines-primitives-2.0.3.tgz",
@@ -161,29 +148,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +				"pbf": "^5.1.0"
 +			}
 +		},
-+		"node_modules/@oxc-parser/binding-wasm32-wasi/node_modules/@emnapi/core": {
-+			"version": "1.9.2",
-+			"resolved": "https://registry.npmjs.org/@emnapi/core/-/core-1.9.2.tgz",
-+			"integrity": "sha512-UC+ZhH3XtczQYfOlu3lNEkdW/p4dsJ1r/bP7H8+rhao3TTTMO1ATq/4DdIi23XuGoFY+Cz0JmCbdVl0hz9jZcA==",
-+			"dev": true,
-+			"license": "MIT",
-+			"optional": true,
-+			"dependencies": {
-+				"@emnapi/wasi-threads": "1.2.1",
-+				"tslib": "^2.4.0"
-+			}
-+		},
-+		"node_modules/@oxc-resolver/binding-wasm32-wasi/node_modules/@emnapi/runtime": {
-+			"version": "1.10.0",
-+			"resolved": "https://registry.npmjs.org/@emnapi/runtime/-/runtime-1.10.0.tgz",
-+			"integrity": "sha512-ewvYlk86xUoGI0zQRNq/mC+16R1QeDlKQy21Ki3oSYXNgLb45GV1P6A0M+/s6nyCuNDqe5VpaY84BzXGwVbwFA==",
-+			"dev": true,
-+			"license": "MIT",
-+			"optional": true,
-+			"dependencies": {
-+				"tslib": "^2.4.0"
-+			}
-+		},
+ 		"node_modules/@marijn/find-cluster-break": {
+ 			"version": "1.0.4",
+ 			"resolved": "https://registry.npmjs.org/@marijn/find-cluster-break/-/find-cluster-break-1.0.4.tgz",
+ 			"integrity": "sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ==",
+ 			"dev": true,
+ 			"license": "MIT"
+ 		},
+ 		"node_modules/@mdx-js/react": {
+@@ -3343,16 +3441,26 @@
+ 		},
+ 		"node_modules/@polka/url": {
+ 			"version": "1.0.0-next.29",
+ 			"resolved": "https://registry.npmjs.org/@polka/url/-/url-1.0.0-next.29.tgz",
+ 			"integrity": "sha512-wwQAWhWSuHaag8c4q/KN/vCoeOJYshAIvMQwD4GpSb3OiZklFfvAgmj0VCBBImRpuF/aFgIRzllXlVX93Jevww==",
+ 			"dev": true,
+ 			"license": "MIT"
+ 		},
 +		"node_modules/@protomaps/basemaps": {
 +			"version": "5.7.2",
 +			"resolved": "https://registry.npmjs.org/@protomaps/basemaps/-/basemaps-5.7.2.tgz",
@@ -194,6 +175,47 @@ index fb2b68eaa..a0fbc9fe3 100644
 +				"generate_style": "src/cli.ts"
 +			}
 +		},
+ 		"node_modules/@quansync/fs": {
+ 			"version": "1.1.0",
+ 			"resolved": "https://registry.npmjs.org/@quansync/fs/-/fs-1.1.0.tgz",
+ 			"integrity": "sha512-qAPG/t3HqML1TlN7sY/pTbEjzFVAKsMjNNMGheyDosro+kT4iw2KCUoHcVdmliwWjorm4elZbgNQyU2eD97eDg==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"dependencies": {
+ 				"quansync": "^1.0.0"
+@@ -4628,16 +4736,23 @@
+ 		},
+ 		"node_modules/@types/estree": {
+ 			"version": "1.0.10",
+ 			"resolved": "https://registry.npmjs.org/@types/estree/-/estree-1.0.10.tgz",
+ 			"integrity": "sha512-lTyOMnOcmRBzdCv6/4zUZCrEhV0xrqQiUZBZtVcbmLHBXKLnN8q89v/wKRF/Q0HbwVsqbIG3o5HDoFl9sduM+g==",
+ 			"dev": true,
+ 			"license": "MIT"
+ 		},
++		"node_modules/@types/geojson": {
++			"version": "7946.0.16",
++			"resolved": "https://registry.npmjs.org/@types/geojson/-/geojson-7946.0.16.tgz",
++			"integrity": "sha512-6C8nqWur3j98U6+lXDfTUWIfgvZU+EumvpHKcYjujKH7woYyLj2sUmff0tRhrqM7BohUw7Pz3ZB1jj2gW9Fvmg==",
++			"dev": true,
++			"license": "MIT"
++		},
+ 		"node_modules/@types/hast": {
+ 			"version": "3.0.5",
+ 			"resolved": "https://registry.npmjs.org/@types/hast/-/hast-3.0.5.tgz",
+ 			"integrity": "sha512-rp/ezSWaD1m44dPKICGhiskI13nVr7qTloFwDa/IYkhhf5nzwP+zIQcIJh3WIFSBOy/H1PzB40jPjMDksN4F+g==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"dependencies": {
+ 				"@types/unist": "*"
+@@ -5448,16 +5563,26 @@
+ 			"license": "MIT",
+ 			"dependencies": {
+ 				"safe-buffer": "5.1.2"
+ 			},
+ 			"engines": {
+ 				"node": ">= 0.8"
+ 			}
+ 		},
 +		"node_modules/bidi-js": {
 +			"version": "1.1.0",
 +			"resolved": "https://registry.npmjs.org/bidi-js/-/bidi-js-1.1.0.tgz",
@@ -204,6 +226,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +				"require-from-string": "^2.0.2"
 +			}
 +		},
+ 		"node_modules/bits-ui": {
+ 			"version": "2.18.1",
+ 			"resolved": "https://registry.npmjs.org/bits-ui/-/bits-ui-2.18.1.tgz",
+ 			"integrity": "sha512-KkemzKFH4T3gt3H+P86JcnAWExjByv/6vlwjm/BoCwTPHu03yiCdxbghdJLvFReQTe0acCAiRcKfmixxD6XvlA==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"dependencies": {
+ 				"@floating-ui/core": "^1.7.1",
+@@ -6210,16 +6335,23 @@
+ 				"call-bind-apply-helpers": "^1.0.1",
+ 				"es-errors": "^1.3.0",
+ 				"gopd": "^1.2.0"
+ 			},
+ 			"engines": {
+ 				"node": ">= 0.4"
+ 			}
+ 		},
 +		"node_modules/earcut": {
 +			"version": "3.2.4",
 +			"resolved": "https://registry.npmjs.org/earcut/-/earcut-3.2.4.tgz",
@@ -211,6 +250,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +			"dev": true,
 +			"license": "ISC"
 +		},
+ 		"node_modules/ee-first": {
+ 			"version": "1.1.1",
+ 			"resolved": "https://registry.npmjs.org/ee-first/-/ee-first-1.1.1.tgz",
+ 			"integrity": "sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==",
+ 			"dev": true,
+ 			"license": "MIT"
+ 		},
+ 		"node_modules/encodeurl": {
+@@ -7109,16 +7241,23 @@
+ 			"dependencies": {
+ 				"dunder-proto": "^1.0.1",
+ 				"es-object-atoms": "^1.0.0"
+ 			},
+ 			"engines": {
+ 				"node": ">= 0.4"
+ 			}
+ 		},
 +		"node_modules/gl-matrix": {
 +			"version": "3.4.4",
 +			"resolved": "https://registry.npmjs.org/gl-matrix/-/gl-matrix-3.4.4.tgz",
@@ -218,6 +274,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +			"dev": true,
 +			"license": "MIT"
 +		},
+ 		"node_modules/glob-parent": {
+ 			"version": "6.0.2",
+ 			"resolved": "https://registry.npmjs.org/glob-parent/-/glob-parent-6.0.2.tgz",
+ 			"integrity": "sha512-XxwI8EOhVQgWp6iDL+3b0r86f4d6AX6zSU55HfB4ydCEuXLXc5FcYeOu+nnGftS4TEju/11rt4KJPTMgbfmv4A==",
+ 			"dev": true,
+ 			"license": "ISC",
+ 			"dependencies": {
+ 				"is-glob": "^4.0.3"
+@@ -7824,16 +7963,23 @@
+ 		},
+ 		"node_modules/json-stable-stringify-without-jsonify": {
+ 			"version": "1.0.1",
+ 			"resolved": "https://registry.npmjs.org/json-stable-stringify-without-jsonify/-/json-stable-stringify-without-jsonify-1.0.1.tgz",
+ 			"integrity": "sha512-Bdboy+l7tA3OGW6FjyFHWkP5LuByj1Tk33Ljyq0axyzdk9//JSi2u3fP1QSmd1KNwq6VOKYGlAu87CisVir6Pw==",
+ 			"dev": true,
+ 			"license": "MIT"
+ 		},
 +		"node_modules/json-stringify-pretty-compact": {
 +			"version": "4.0.0",
 +			"resolved": "https://registry.npmjs.org/json-stringify-pretty-compact/-/json-stringify-pretty-compact-4.0.0.tgz",
@@ -225,6 +298,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +			"dev": true,
 +			"license": "MIT"
 +		},
+ 		"node_modules/jsonc-parser": {
+ 			"version": "3.3.1",
+ 			"resolved": "https://registry.npmjs.org/jsonc-parser/-/jsonc-parser-3.3.1.tgz",
+ 			"integrity": "sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ==",
+ 			"dev": true,
+ 			"license": "MIT"
+ 		},
+ 		"node_modules/jsonfile": {
+@@ -7871,16 +8017,23 @@
+ 			"resolved": "https://registry.npmjs.org/commander/-/commander-15.1.0.tgz",
+ 			"integrity": "sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"engines": {
+ 				"node": ">=22.12.0"
+ 			}
+ 		},
 +		"node_modules/kdbush": {
 +			"version": "4.1.0",
 +			"resolved": "https://registry.npmjs.org/kdbush/-/kdbush-4.1.0.tgz",
@@ -232,6 +322,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +			"dev": true,
 +			"license": "ISC"
 +		},
+ 		"node_modules/keyv": {
+ 			"version": "5.6.0",
+ 			"resolved": "https://registry.npmjs.org/keyv/-/keyv-5.6.0.tgz",
+ 			"integrity": "sha512-CYDD3SOtsHtyXeEORYRx2qBtpDJFjRTGXUtmNEMGyzYOKj1TE3tycdlho7kA1Ufx9OYWZzg52QFBGALTirzDSw==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"dependencies": {
+ 				"@keyv/serialize": "^1.1.1"
+@@ -8290,16 +8443,50 @@
+ 			},
+ 			"engines": {
+ 				"node": ">=10"
+ 			},
+ 			"funding": {
+ 				"url": "https://github.com/sponsors/sindresorhus"
+ 			}
+ 		},
 +		"node_modules/maplibre-gl": {
 +			"version": "6.11.2",
 +			"resolved": "https://registry.npmjs.org/maplibre-gl/-/maplibre-gl-6.11.2.tgz",
@@ -266,6 +373,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +				"url": "https://github.com/maplibre/maplibre-gl-js?sponsor=1"
 +			}
 +		},
+ 		"node_modules/markdown-table": {
+ 			"version": "3.1.0",
+ 			"resolved": "https://registry.npmjs.org/markdown-table/-/markdown-table-3.1.0.tgz",
+ 			"integrity": "sha512-xpeSCdM+B+6P3ncfgaB7FoDbtJ30xAe6Z18TGT7AgXJsHqCElCICZovQqdRMm7kHgpTyYv36EupqewoFFSB8vw==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"funding": {
+ 				"type": "github",
+@@ -9477,16 +9664,23 @@
+ 		},
+ 		"node_modules/ms": {
+ 			"version": "2.1.3",
+ 			"resolved": "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz",
+ 			"integrity": "sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==",
+ 			"dev": true,
+ 			"license": "MIT"
+ 		},
 +		"node_modules/murmurhash-js": {
 +			"version": "1.0.0",
 +			"resolved": "https://registry.npmjs.org/murmurhash-js/-/murmurhash-js-1.0.0.tgz",
@@ -273,6 +397,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +			"dev": true,
 +			"license": "MIT"
 +		},
+ 		"node_modules/nanoid": {
+ 			"version": "3.3.20",
+ 			"resolved": "https://registry.npmjs.org/nanoid/-/nanoid-3.3.20.tgz",
+ 			"integrity": "sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==",
+ 			"dev": true,
+ 			"funding": [
+ 				{
+ 					"type": "github",
+@@ -9835,16 +10029,29 @@
+ 			"resolved": "https://registry.npmjs.org/pathval/-/pathval-2.0.1.tgz",
+ 			"integrity": "sha512-//nshmD55c46FuFw26xV/xFAaB5HF9Xdap7HJBBnrKdAd6/GxDBaNA1870O79+9ueg61cZLSVc+OaFlfmObYVQ==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"engines": {
+ 				"node": ">= 14.16"
+ 			}
+ 		},
 +		"node_modules/pbf": {
 +			"version": "5.1.2",
 +			"resolved": "https://registry.npmjs.org/pbf/-/pbf-5.1.2.tgz",
@@ -286,6 +427,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +				"pbf": "bin/pbf"
 +			}
 +		},
+ 		"node_modules/pdfjs-dist": {
+ 			"version": "5.4.54",
+ 			"resolved": "https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-5.4.54.tgz",
+ 			"integrity": "sha512-TBAiTfQw89gU/Z4LW98Vahzd2/LoCFprVGvGbTgFt+QCB1F+woyOPmNNVgLa6djX9Z9GGTnj7qE1UzpOVJiINw==",
+ 			"dev": true,
+ 			"license": "Apache-2.0",
+ 			"engines": {
+ 				"node": ">=20.16.0 || >=22.3.0"
+@@ -9920,16 +10127,26 @@
+ 			"license": "Apache-2.0",
+ 			"bin": {
+ 				"playwright-core": "cli.js"
+ 			},
+ 			"engines": {
+ 				"node": ">=18"
+ 			}
+ 		},
 +		"node_modules/pmtiles": {
 +			"version": "4.5.0",
 +			"resolved": "https://registry.npmjs.org/pmtiles/-/pmtiles-4.5.0.tgz",
@@ -296,6 +454,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +				"fflate": "^0.8.2"
 +			}
 +		},
+ 		"node_modules/pngjs": {
+ 			"version": "7.0.0",
+ 			"resolved": "https://registry.npmjs.org/pngjs/-/pngjs-7.0.0.tgz",
+ 			"integrity": "sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"engines": {
+ 				"node": ">=14.19.0"
+@@ -10081,16 +10298,23 @@
+ 			"dependencies": {
+ 				"cssesc": "^3.0.0",
+ 				"util-deprecate": "^1.0.2"
+ 			},
+ 			"engines": {
+ 				"node": ">=4"
+ 			}
+ 		},
 +		"node_modules/potpack": {
 +			"version": "2.1.0",
 +			"resolved": "https://registry.npmjs.org/potpack/-/potpack-2.1.0.tgz",
@@ -303,6 +478,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +			"dev": true,
 +			"license": "ISC"
 +		},
+ 		"node_modules/prelude-ls": {
+ 			"version": "1.2.1",
+ 			"resolved": "https://registry.npmjs.org/prelude-ls/-/prelude-ls-1.2.1.tgz",
+ 			"integrity": "sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"engines": {
+ 				"node": ">= 0.8.0"
+@@ -10256,16 +10480,23 @@
+ 			"integrity": "sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"funding": {
+ 				"type": "github",
+ 				"url": "https://github.com/sponsors/wooorm"
+ 			}
+ 		},
 +		"node_modules/protocol-buffers-schema": {
 +			"version": "3.6.1",
 +			"resolved": "https://registry.npmjs.org/protocol-buffers-schema/-/protocol-buffers-schema-3.6.1.tgz",
@@ -310,6 +502,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +			"dev": true,
 +			"license": "MIT"
 +		},
+ 		"node_modules/proxy-addr": {
+ 			"version": "2.0.8",
+ 			"resolved": "https://registry.npmjs.org/proxy-addr/-/proxy-addr-2.0.8.tgz",
+ 			"integrity": "sha512-5nnx0yGyVUcY6t9RnWcARWtwT9F1D8O9rt08htPvnd49W1IgZtmLkhu9WfMzQj1cFxjHIO6connUNVW5k7AVyQ==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"dependencies": {
+ 				"forwarded": "0.2.0",
+@@ -10338,16 +10569,23 @@
+ 				},
+ 				{
+ 					"type": "individual",
+ 					"url": "https://github.com/sponsors/sxzz"
+ 				}
+ 			],
+ 			"license": "MIT"
+ 		},
 +		"node_modules/quickselect": {
 +			"version": "3.0.0",
 +			"resolved": "https://registry.npmjs.org/quickselect/-/quickselect-3.0.0.tgz",
@@ -317,6 +526,23 @@ index fb2b68eaa..a0fbc9fe3 100644
 +			"dev": true,
 +			"license": "ISC"
 +		},
+ 		"node_modules/range-parser": {
+ 			"version": "1.3.0",
+ 			"resolved": "https://registry.npmjs.org/range-parser/-/range-parser-1.3.0.tgz",
+ 			"integrity": "sha512-hek2mFQpPuI4E1BBKrSto+BU3e3x4xuarsbiwr3+lf7p44juvFMV0XFWQAP3xUyqXA4RrXLIoaSUGbSt056ZMw==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"engines": {
+ 				"node": ">= 0.6"
+@@ -10652,16 +10890,26 @@
+ 		},
+ 		"node_modules/requires-port": {
+ 			"version": "1.0.0",
+ 			"resolved": "https://registry.npmjs.org/requires-port/-/requires-port-1.0.0.tgz",
+ 			"integrity": "sha512-KigOCHcocU3XODJxsu8i/j8T9tzT4adHiecwORRQ0ZZFcp7ahwXuRU1m+yuO90C5ZUyGeGfocHDI14M3L3yDAQ==",
+ 			"dev": true,
+ 			"license": "MIT"
+ 		},
 +		"node_modules/resolve-protobuf-schema": {
 +			"version": "2.1.0",
 +			"resolved": "https://registry.npmjs.org/resolve-protobuf-schema/-/resolve-protobuf-schema-2.1.0.tgz",
@@ -327,52 +553,74 @@ index fb2b68eaa..a0fbc9fe3 100644
 +				"protocol-buffers-schema": "^3.3.1"
 +			}
 +		},
+ 		"node_modules/rolldown": {
+ 			"version": "1.2.18",
+ 			"resolved": "https://registry.npmjs.org/rolldown/-/rolldown-1.2.18.tgz",
+ 			"integrity": "sha512-C1uuT3UR60SShuCaPQFAAZyefJCWZlAKB02BV3BuPE2Rs4fevRQltEKoFO2tV5W9/eJhU5RieV6vJj3euulfNQ==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"dependencies": {
+ 				"@oxc-project/types": "=0.156.0",
+@@ -11665,16 +11913,23 @@
+ 			},
+ 			"engines": {
+ 				"node": ">=12.0.0"
+ 			},
+ 			"funding": {
+ 				"url": "https://github.com/sponsors/SuperchupuDev"
+ 			}
+ 		},
 +		"node_modules/tinyqueue": {
 +			"version": "3.0.0",
 +			"resolved": "https://registry.npmjs.org/tinyqueue/-/tinyqueue-3.0.0.tgz",
 +			"integrity": "sha512-gRa9gwYU3ECmQYv3lslts5hxuIa90veaEcxDYuu3QGOIAEM2mOZkVHp48ANJuu1CURtRdHKUBY5Lm1tHV+sD4g==",
 +			"dev": true,
 +			"license": "ISC"
- 		}
- 	}
- }
-diff --git a/tools/ui/package.json b/tools/ui/package.json
-index cc3785727..d842b683f 100644
---- a/tools/ui/package.json
-+++ b/tools/ui/package.json
-@@ -41,16 +41,17 @@
- 		"@codemirror/view": "6.43.15",
- 		"@eslint/compat": "1.4.1",
- 		"@eslint/js": "9.39.2",
++		},
+ 		"node_modules/tinyrainbow": {
+ 			"version": "3.2.0",
+ 			"resolved": "https://registry.npmjs.org/tinyrainbow/-/tinyrainbow-3.2.0.tgz",
+ 			"integrity": "sha512-LgO3D9yZJjApUiuUfl9iFAwrtaX4+lok3wJIqttGoKCHlWUqHqbQpnxCf82L8FjgKsh4iGo78hqJwgL8F6To2A==",
+ 			"dev": true,
+ 			"license": "MIT",
+ 			"engines": {
+ 				"node": ">=14.0.0"
+diff --git a/ui/apps/chat/package.json b/ui/apps/chat/package.json
+index fdf1c8add..47cd5e596 100644
+--- a/ui/apps/chat/package.json
++++ b/ui/apps/chat/package.json
+@@ -83,16 +83,17 @@
+ 		"@eslint/js": "10.0.1",
+ 		"@ggml-org/llama-brand": "0.1.0",
+ 		"@ggml-org/llama-demo": "file:../../lib/demo",
  		"@internationalized/date": "3.12.2",
  		"@lezer/highlight": "1.2.5",
  		"@lucide/svelte": "1.46.0",
  		"@modelcontextprotocol/sdk": "1.32.1",
  		"@playwright/test": "1.56.1",
 +		"@protomaps/basemaps": "5.7.2",
- 		"@storybook/addon-a11y": "10.6.2",
- 		"@storybook/addon-docs": "10.6.2",
- 		"@storybook/addon-mcp": "10.6.2",
- 		"@storybook/addon-svelte-csf": "5.1.5",
- 		"@storybook/addon-vitest": "10.6.2",
- 		"@storybook/sveltekit": "10.6.2",
- 		"@sveltejs/adapter-static": "3.0.10",
- 		"@sveltejs/kit": "2.70.2",
-@@ -74,22 +75,24 @@
- 		"eslint-plugin-simple-import-sort": "^14.0.0",
- 		"eslint-plugin-storybook": "10.6.2",
- 		"eslint-plugin-svelte": "3.19.0",
+ 		"@storybook/addon-a11y": "10.6.6",
+ 		"@storybook/addon-docs": "10.6.6",
+ 		"@storybook/addon-mcp": "10.6.6",
+ 		"@storybook/addon-svelte-csf": "5.1.6",
+ 		"@storybook/addon-vitest": "10.6.6",
+ 		"@storybook/sveltekit": "10.6.6",
+ 		"@sveltejs/adapter-static": "4.0.1",
+ 		"@sveltejs/kit": "3.2.0",
+@@ -116,21 +117,23 @@
+ 		"eslint-plugin-perfectionist": "5.13.0",
+ 		"eslint-plugin-simple-import-sort": "14.0.0",
+ 		"eslint-plugin-storybook": "10.6.6",
+ 		"eslint-plugin-svelte": "3.24.1",
  		"fflate": "0.8.3",
  		"globals": "16.5.0",
  		"highlight.js": "11.11.1",
  		"http-server": "14.1.1",
- 		"llama-brand": "https://codeload.github.com/ggml-org/llama-brand/tar.gz/f05540643c1ca2a18d732ed6491c839686da9a3a",
 +		"maplibre-gl": "6.11.2",
- 		"mdast": "3.0.0",
  		"mdsvex": "0.12.7",
- 		"mermaid": "11.17.2",
  		"mode-watcher": "1.1.0",
  		"pdfjs-dist": "5.4.54",
+ 		"pele": "1.13.0",
  		"playwright": "1.56.1",
 +		"pmtiles": "4.5.0",
  		"prettier": "3.8.3",
@@ -383,27 +631,27 @@ index cc3785727..d842b683f 100644
  		"rehype-stringify": "10.0.1",
  		"remark": "15.0.1",
  		"remark-breaks": "4.0.0",
-diff --git a/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistant.svelte b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistant.svelte
-index d443b633a..10ad211c4 100644
---- a/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistant.svelte
-+++ b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistant.svelte
+diff --git a/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistant.svelte b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistant.svelte
+index 5a5b3cd92..262796811 100644
+--- a/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistant.svelte
++++ b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ChatMessageAssistant.svelte
 @@ -1,9 +1,10 @@
  <script lang="ts">
 +	import ToshPanel from './ToshPanel.svelte';
  	import {
  		ChatMessageActionIcons,
- 		ChatMessageAgenticContent,
+ 		ChatMessageAgentTrace,
  		ChatMessageAssistantModel,
  		ChatMessageAssistantProcessingInfo,
  		ChatMessageAssistantRawOutput,
+ 		ChatMessageAssistantResponse,
  		ChatMessageAssistantStatistics,
- 		ChatMessageContextMenu,
-@@ -186,16 +187,18 @@
- 				<ChatMessageAgenticContent
+@@ -204,16 +205,18 @@
+ 				<ChatMessageAssistantResponse
  					{isLastAssistantMessage}
  					isStreaming={chatStore.isStreaming()}
  					{message}
- 					{toolMessages}
+ 					{statusText}
  				/>
  			{/if}
  		</ChatMessageContextMenu>
@@ -411,25 +659,26 @@ index d443b633a..10ad211c4 100644
 +		<ToshPanel {message} />
  	{/if}
  
- 	{#if showProcessingInfoBottom}
- 		<ChatMessageAssistantProcessingInfo {modelLoadingText} position="bottom" {processingState} />
- 	{/if}
- 
  	{#if displayedModel}
- 		<div class="info my-6 grid gap-4 tabular-nums">
-diff --git a/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshMap.svelte b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshMap.svelte
+ 		<div class={['info my-4 grid gap-4 tabular-nums', hidesStatsUntilHover && 'message-meta']}>
+ 			<div class="inline-flex flex-wrap items-start gap-2 text-caption text-muted-foreground">
+ 				<ChatMessageAssistantModel
+ 					{displayedModel}
+ 					isLoading={chatStore.isLoading}
+diff --git a/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshMap.svelte b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshMap.svelte
 new file mode 100644
-index 000000000..95ae21eb9
+index 000000000..10c85c455
 --- /dev/null
-+++ b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshMap.svelte
-@@ -0,0 +1,221 @@
++++ b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshMap.svelte
+@@ -0,0 +1,224 @@
 +<script lang="ts">
 +	import 'maplibre-gl/dist/maplibre-gl.css';
 +	import ToshResize from './ToshResize.svelte';
-+	import { download } from '$lib/tosh/download';
-+	import { baseStyle, bounds, bundle, geojsonFiles, ground } from '$lib/tosh/map';
-+	import { serverStore } from '$lib/stores/server.svelte';
-+	import type { ToshMapLayer } from '$lib/types';
++	import { serverStore } from '#lib/stores/llama-server.svelte.ts';
++	import { download } from '#lib/tosh/download.ts';
++	import { baseStyle, bounds, bundle, geojsonFiles, ground } from '#lib/tosh/map.ts';
++	import type { ToshMapLayer } from '#lib/types/index.ts';
++	import type { FeatureCollection } from 'geojson';
 +	import type { Map as MapLibreMap } from 'maplibre-gl';
 +	import { onDestroy, onMount, tick } from 'svelte';
 +
@@ -498,6 +747,7 @@ index 000000000..95ae21eb9
 +			scrollZoom: false,
 +			style
 +		});
++
 +		map = created;
 +		created.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
 +
@@ -529,7 +779,7 @@ index 000000000..95ae21eb9
 +					data: {
 +						features: layer.features,
 +						type: 'FeatureCollection'
-+					} as GeoJSON.FeatureCollection,
++					} as FeatureCollection,
 +					type: 'geojson'
 +				});
 +				created.addLayer({
@@ -608,7 +858,7 @@ index 000000000..95ae21eb9
 +		<div bind:this={element} class="h-full w-full"></div>
 +	</div>
 +
-+	<div class="flex flex-wrap items-start justify-between gap-2 text-[11px] text-muted-foreground">
++	<div class="flex flex-wrap items-start justify-between gap-2 text-caption text-muted-foreground">
 +		<span class="flex flex-wrap gap-3">
 +			{#each layers as layer, index (index)}
 +				<span class="inline-flex items-center gap-1">
@@ -627,6 +877,7 @@ index 000000000..95ae21eb9
 +					{:else}
 +						{layer.title ?? 'Layer'}
 +					{/if}{layer.complete === false ? ' (partial)' : ''}{layer.drawn ? ' (approximate)' : ''}
++
 +					{#if layer.subtitle}<span class="opacity-75">{layer.subtitle}</span>{/if}
 +				</span>
 +			{/each}
@@ -644,21 +895,21 @@ index 000000000..95ae21eb9
 +		</span>
 +	</div>
 +</div>
-diff --git a/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
+diff --git a/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
 new file mode 100644
-index 000000000..7977dfe56
+index 000000000..e3e3222c5
 --- /dev/null
-+++ b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
++++ b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshPanel.svelte
 @@ -0,0 +1,110 @@
 +<script lang="ts">
 +	import ToshMap from './ToshMap.svelte';
 +	import ToshSketches from './ToshSketches.svelte';
 +	import Waypoints from '@lucide/svelte/icons/waypoints';
-+	import { CollapsibleContentBlock } from '$lib/components/app';
-+	import { DatabaseService } from '$lib/services';
-+	import { conversationsStore } from '$lib/stores';
-+	import { fetchMap } from '$lib/tosh/map';
-+	import type { DatabaseMessage, ToshCall, ToshMapLayer } from '$lib/types';
++	import { CollapsibleContentBlock } from '#lib/components/app/index.ts';
++	import { DatabaseService } from '#lib/services/index.ts';
++	import { conversationsStore } from '#lib/stores/index.ts';
++	import { fetchMap } from '#lib/tosh/map.ts';
++	import type { DatabaseMessage, ToshCall, ToshMapLayer } from '#lib/types/index.ts';
 +
 +	interface Props {
 +		message: DatabaseMessage;
@@ -725,7 +976,7 @@ index 000000000..7977dfe56
 +				subtitle={steps[steps.length - 1]?.summary ?? ''}
 +				title={`Agent steps (${steps.length})`}
 +			>
-+				<ol class="grid gap-1.5 text-xs text-muted-foreground">
++				<ol class="grid gap-1.5 text-caption text-muted-foreground">
 +					{#each steps as step, index (step.id ?? index)}
 +						<li class="flex gap-2">
 +							<span class="tabular-nums">{index + 1}.</span>
@@ -747,7 +998,7 @@ index 000000000..7977dfe56
 +			<ToshMap layers={tosh.map.layers} />
 +		{:else if tosh.mapRequest}
 +			<button
-+				class="w-fit text-xs text-primary underline-offset-2 hover:underline disabled:opacity-50"
++				class="w-fit text-caption text-primary underline-offset-2 hover:underline disabled:opacity-50"
 +				disabled={loading}
 +				onclick={loadMap}
 +			>
@@ -760,11 +1011,11 @@ index 000000000..7977dfe56
 +		{/if}
 +	</div>
 +{/if}
-diff --git a/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshResize.svelte b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshResize.svelte
+diff --git a/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshResize.svelte b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshResize.svelte
 new file mode 100644
 index 000000000..f58a6b59d
 --- /dev/null
-+++ b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshResize.svelte
++++ b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshResize.svelte
 @@ -0,0 +1,23 @@
 +<script lang="ts">
 +	import Maximize2 from '@lucide/svelte/icons/maximize-2';
@@ -789,18 +1040,18 @@ index 000000000..f58a6b59d
 +		<Maximize2 class="h-3.5 w-3.5" />
 +	{/if}
 +</button>
-diff --git a/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketch.svelte b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketch.svelte
+diff --git a/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketch.svelte b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketch.svelte
 new file mode 100644
-index 000000000..51b20214a
+index 000000000..4f3403d38
 --- /dev/null
-+++ b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketch.svelte
++++ b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketch.svelte
 @@ -0,0 +1,80 @@
 +<script lang="ts">
 +	import ToshResize from './ToshResize.svelte';
-+	import { download, fileStem } from '$lib/tosh/download';
-+	import { csv, dxf, figure, gap, isOpen, notice, png, svg } from '$lib/tosh/sketch';
-+	import { shapefile } from '$lib/tosh/shapefile';
-+	import type { ToshSketch } from '$lib/types';
++	import { download, fileStem } from '#lib/tosh/download.ts';
++	import { shapefile } from '#lib/tosh/shapefile.ts';
++	import { csv, dxf, figure, gap, isOpen, notice, png, svg } from '#lib/tosh/sketch.ts';
++	import type { ToshSketch } from '#lib/types/index.ts';
 +
 +	interface Props {
 +		sketch: ToshSketch;
@@ -828,7 +1079,7 @@ index 000000000..51b20214a
 +
 +<div class="grid gap-1.5">
 +	<div class="flex items-center justify-between gap-2">
-+		<div class="text-xs font-medium {enlarged ? '' : 'truncate'}">{sketch.title ?? ''}</div>
++		<div class="text-label-sm {enlarged ? '' : 'truncate'}">{sketch.title ?? ''}</div>
 +
 +		<ToshResize {enlarged} onclick={onResize} />
 +	</div>
@@ -843,7 +1094,7 @@ index 000000000..51b20214a
 +		{@html drawing}
 +	</div>
 +
-+	<div class="flex flex-wrap items-start justify-between gap-2 text-[11px] text-muted-foreground">
++	<div class="flex flex-wrap items-start justify-between gap-2 text-caption text-muted-foreground">
 +		<span>
 +			{sketch.plane && sketch.origin
 +				? `Sketch in ${sketch.plane}`
@@ -875,15 +1126,15 @@ index 000000000..51b20214a
 +		</span>
 +	</div>
 +</div>
-diff --git a/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketches.svelte b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketches.svelte
+diff --git a/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketches.svelte b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketches.svelte
 new file mode 100644
-index 000000000..7690999bd
+index 000000000..02c6c6e77
 --- /dev/null
-+++ b/tools/ui/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketches.svelte
++++ b/ui/apps/chat/src/lib/components/app/chat/ChatMessages/ChatMessage/ChatMessageAssistant/ToshSketches.svelte
 @@ -0,0 +1,31 @@
 +<script lang="ts">
 +	import ToshSketch from './ToshSketch.svelte';
-+	import type { ToshSketch as Sketch } from '$lib/types';
++	import type { ToshSketch as Sketch } from '#lib/types/index.ts';
 +
 +	interface Props {
 +		sketches: Sketch[];
@@ -912,58 +1163,31 @@ index 000000000..7690999bd
 +		{/each}
 +	</div>
 +</div>
-diff --git a/tools/ui/src/lib/constants/pwa.constants.ts b/tools/ui/src/lib/constants/pwa.constants.ts
-index e8f346817..869a070d1 100644
---- a/tools/ui/src/lib/constants/pwa.constants.ts
-+++ b/tools/ui/src/lib/constants/pwa.constants.ts
-@@ -239,17 +239,18 @@ export const PWA_ASSET_GENERATOR = {
- 	SPLASH_PADDING: 0.75,
- 	XHTML: false
- } as const;
- 
- export const CACHE_SETTINGS = {
- 	API_CACHE_MAX_AGE_SECONDS: 60 * 60 * 24,
- 	API_CACHE_MAX_ENTRIES: 50,
- 	IMMUTABLE_MAX_AGE_SECONDS: 31536000,
--	MAX_FILE_SIZE_BYTES: 10 * 1024 * 1024
-+	// the single bundle with the agent UI and its map library is past 10 MiB
-+	MAX_FILE_SIZE_BYTES: 16 * 1024 * 1024
- } as const;
- 
- export const GLOB_PATTERNS: string[] = [
- 	'**/*.{js,css,html,ico,svg,png,webp,woff,woff2,json,webmanifest}'
- ];
- 
- export const SW_CONFIG = {
- 	CHECK_INTERVAL_MS: 60000,
-diff --git a/tools/ui/src/lib/services/chat.service.ts b/tools/ui/src/lib/services/chat.service.ts
-index 78a193fa8..2e5867a02 100644
---- a/tools/ui/src/lib/services/chat.service.ts
-+++ b/tools/ui/src/lib/services/chat.service.ts
-@@ -28,17 +28,21 @@ import {
- 	AttachmentType,
- 	ContentPartType,
- 	MessageRole,
- 	ReasoningFormat,
- 	StreamConnectionState
- } from '$lib/enums';
- import { modelsStore } from '$lib/stores/models/index.svelte';
- import { settingsStore } from '$lib/stores/settings/index.svelte';
--import type { DatabaseMessageExtraMcpPrompt, DatabaseMessageExtraMcpResource } from '$lib/types';
-+import type {
-+	DatabaseMessageExtraMcpPrompt,
-+	DatabaseMessageExtraMcpResource,
-+	ToshChunk
-+} from '$lib/types';
+diff --git a/ui/apps/chat/src/lib/services/chat.service.ts b/ui/apps/chat/src/lib/services/chat.service.ts
+index c9f79aede..8586e345e 100644
+--- a/ui/apps/chat/src/lib/services/chat.service.ts
++++ b/ui/apps/chat/src/lib/services/chat.service.ts
+@@ -39,17 +39,18 @@ import { settingsStore } from '#lib/stores/settings/index.svelte.ts';
  import type {
  	ApiChatCompletionToolCall,
  	ApiChatMessageContentPart,
  	ApiChatMessageData,
  	ApiStreamSession
- } from '$lib/types/api';
- import type { OpenAIToolDefinition } from '$lib/types/mcp';
- import { isAbortError } from '$lib/utils/abort';
-@@ -387,17 +391,18 @@ export class ChatService {
+ } from '#lib/types/api.js';
+ import type {
+ 	DatabaseMessageExtraMcpPrompt,
+-	DatabaseMessageExtraMcpResource
++	DatabaseMessageExtraMcpResource,
++	ToshChunk
+ } from '#lib/types/index.ts';
+ import type { OpenAIToolDefinition } from '#lib/types/mcp.js';
+ import { isAbortError } from '#lib/utils/abort.ts';
+ import { ApiError } from '#lib/utils/api-fetch.ts';
+ import { getAuthHeaders, getJsonHeaders } from '#lib/utils/api-headers.ts';
+ import { formatAttachmentText } from '#lib/utils/formatters.ts';
+ import {
+ 	audioContentPart,
+@@ -428,17 +429,18 @@ export class ChatService {
  			await ChatService.sendMessage(
  				[message],
  				{
@@ -983,7 +1207,7 @@ index 78a193fa8..2e5867a02 100644
  			return '';
  		}
  
-@@ -439,17 +444,17 @@ export class ChatService {
+@@ -480,17 +482,17 @@ export class ChatService {
  		onReasoningChunk?: (chunk: string) => void,
  		onToolCallChunk?: (chunk: string) => void,
  		onModel?: (model: string) => void,
@@ -1002,7 +1226,7 @@ index 78a193fa8..2e5867a02 100644
  		}
  
  		// bytesParsed is the absolute server side buffer offset of the next byte to parse
-@@ -622,16 +627,23 @@ export class ChatService {
+@@ -665,16 +667,23 @@ export class ChatService {
  							if (data === SSE_DONE_MARKER) {
  								streamFinished = true;
  
@@ -1026,7 +1250,7 @@ index 78a193fa8..2e5867a02 100644
  								const reasoningContent = choice?.delta?.reasoning_content;
  								const toolCalls = choice?.delta?.tool_calls;
  								const timings = parsed.timings;
-@@ -1078,32 +1090,34 @@ export class ChatService {
+@@ -1170,32 +1179,34 @@ export class ChatService {
  			onComplete,
  			onCompletionId,
  			onConnectionState,
@@ -1057,11 +1281,11 @@ index 78a193fa8..2e5867a02 100644
  			xtc_probability,
  			xtc_threshold
  		} = options;
- 		const normalizedMessages: ApiChatMessageData[] =
- 			await ChatService.normalizeMessagesForApi(messages);
- 
- 		// Filter out image attachments if the model doesn't support vision
-@@ -1248,16 +1262,18 @@ export class ChatService {
+ 		const normalizedMessages: ApiChatMessageData[] = await ChatService.normalizeMessagesForApi(
+ 			messages,
+ 			options.model
+ 		);
+@@ -1342,16 +1353,18 @@ export class ChatService {
  			} catch (error) {
  				console.warn('Failed to parse custom parameters:', error);
  			}
@@ -1080,7 +1304,7 @@ index 78a193fa8..2e5867a02 100644
  				// persist the pending stream before the fetch: a reload during the model load or
  				// the prompt processing must still find its way back to the session once it exists
  				ChatService.saveStreamState(conversationId, 0, options.model ?? null);
-@@ -1295,17 +1311,17 @@ export class ChatService {
+@@ -1389,17 +1402,17 @@ export class ChatService {
  					onReasoningChunk,
  					onToolCallChunk,
  					onModel,
@@ -1099,33 +1323,33 @@ index 78a193fa8..2e5867a02 100644
  					response,
  					onComplete,
  					onError,
-diff --git a/tools/ui/src/lib/stores/agentic/index.svelte.ts b/tools/ui/src/lib/stores/agentic/index.svelte.ts
-index bc5d38903..641f0dc90 100644
---- a/tools/ui/src/lib/stores/agentic/index.svelte.ts
-+++ b/tools/ui/src/lib/stores/agentic/index.svelte.ts
-@@ -33,16 +33,17 @@ import { ReadMediaService } from '$lib/services/read-media.service';
- import { SandboxService } from '$lib/services/sandbox.service';
- import { SearchChatsService } from '$lib/services/search-chats.service';
- import { ToolsService } from '$lib/services/tools.service';
+diff --git a/ui/apps/chat/src/lib/stores/agentic/index.svelte.ts b/ui/apps/chat/src/lib/stores/agentic/index.svelte.ts
+index 5bc460f7f..86d1436e4 100644
+--- a/ui/apps/chat/src/lib/stores/agentic/index.svelte.ts
++++ b/ui/apps/chat/src/lib/stores/agentic/index.svelte.ts
+@@ -42,16 +42,17 @@ import { ChatService } from '#lib/services/index.ts';
+ import { ReadMediaService } from '#lib/services/read-media.service.ts';
+ import { SandboxService } from '#lib/services/sandbox.service.ts';
+ import { SearchChatsService } from '#lib/services/search-chats.service.ts';
+ import { ToolsService } from '#lib/services/tools.service.ts';
  // direct imports between stores, not via the barrel, to avoid circular deps
- import { AgenticGates } from '$lib/stores/agentic/gates.svelte';
- import { conversationsStore } from '$lib/stores/conversations/index.svelte';
- import { mcpStore } from '$lib/stores/mcp/index.svelte';
- import { modelsStore } from '$lib/stores/models/index.svelte';
-+import { serverStore } from '$lib/stores/server.svelte';
- import { settingsStore } from '$lib/stores/settings/index.svelte';
- import { toolsStore } from '$lib/stores/tools.svelte';
+ import { AgenticGates } from '#lib/stores/agentic/gates.svelte.ts';
+ import { backgroundTasksStore } from '#lib/stores/background-tasks.svelte.ts';
+ import { conversationsStore } from '#lib/stores/conversations/index.svelte.ts';
++import { serverStore } from '#lib/stores/llama-server.svelte.ts';
+ import { mcpStore } from '#lib/stores/mcp/index.svelte.ts';
+ import { modelsStore } from '#lib/stores/models/index.svelte.ts';
+ import { settingsStore } from '#lib/stores/settings/index.svelte.ts';
+ import { toolsStore } from '#lib/stores/tools.svelte.ts';
  import type {
- 	AgenticConfig,
- 	AgenticFlowParams,
- 	AgenticFlowResult,
- 	AgenticSession,
- 	MCPToolCall,
-@@ -200,21 +201,23 @@ class AgenticStore {
- 			if (session.isRunning) active.push({ conversationId, session });
- 		}
- 
- 		return active;
+ 	AgenticFlowCallbacks,
+ 	AgenticFlowOptions,
+ 	AgenticMessage,
+@@ -186,21 +187,23 @@ class AgenticStore {
+ 	 * Called by chatStore after the agentic flow exits.
+ 	 */
+ 	consumePendingSteeringMessage(conversationId: string): SteeringMessage | null {
+ 		return this.gates.consumePendingSteeringMessage(conversationId);
  	}
  
  	getConfig(settings: SettingsConfigType): AgenticConfig {
@@ -1148,12 +1372,12 @@ index bc5d38903..641f0dc90 100644
  		};
  	}
  
- 	getCurrentTurn(conversationId: string): number {
-diff --git a/tools/ui/src/lib/stores/chat/index.svelte.ts b/tools/ui/src/lib/stores/chat/index.svelte.ts
-index ec20ecd34..f16cf6adc 100644
---- a/tools/ui/src/lib/stores/chat/index.svelte.ts
-+++ b/tools/ui/src/lib/stores/chat/index.svelte.ts
-@@ -40,17 +40,19 @@ import { toolsStore } from '$lib/stores/tools.svelte';
+ 	getExecutingToolCallId(conversationId: string): string | null {
+diff --git a/ui/apps/chat/src/lib/stores/chat/index.svelte.ts b/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
+index f4f988bc2..062359f59 100644
+--- a/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
++++ b/ui/apps/chat/src/lib/stores/chat/index.svelte.ts
+@@ -42,17 +42,19 @@ import type { AgenticToolPolicy } from '#lib/types/agentic.js';
  import type {
  	ApiChatMessageData,
  	ChatMessageCompactionTimings,
@@ -1166,15 +1390,15 @@ index ec20ecd34..f16cf6adc 100644
 +	ErrorDialogState,
 +	ToshChunk,
 +	ToshMessageData
- } from '$lib/types';
- import type { AgenticToolPolicy } from '$lib/types/agentic';
+ } from '#lib/types/index.ts';
  import {
  	canCompactMessages,
  	compactionCut,
  	filterByLeafNodeId,
  	findMessageById,
  	formatCwdMessage,
-@@ -1015,16 +1017,47 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
+ 	generateConversationTitle,
+@@ -1063,16 +1065,47 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
  			});
  		};
  		const updateStreamingUI = () => {
@@ -1222,7 +1446,7 @@ index ec20ecd34..f16cf6adc 100644
  
  		this.processing.setActiveConversation(convId);
  		const streamCallbacks: ChatStreamCallbacks = {
-@@ -1157,16 +1190,20 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
+@@ -1192,16 +1225,20 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
  					if (pending) {
  						void this.sendQueuedMessage(convId, pending);
  					}
@@ -1243,7 +1467,7 @@ index ec20ecd34..f16cf6adc 100644
  				const contextInfo = (
  					error as Error & { contextInfo?: { n_prompt_tokens: number; n_ctx: number } }
  				).contextInfo;
-@@ -1305,16 +1342,18 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
+@@ -1341,16 +1378,18 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
  					const reasoning = streamedReasoningContent || reasoningContent;
  					const updateData: Record<string, unknown> = {
  						content,
@@ -1262,7 +1486,7 @@ index ec20ecd34..f16cf6adc 100644
  						content,
  						reasoningContent: reasoning || undefined,
  						toolCalls: toolCalls || ''
-@@ -1355,16 +1394,17 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
+@@ -1391,16 +1430,17 @@ class ChatStore implements ChatStreamHost, ChatFlowsHost {
  					if (convId === conversationsStore.activeConversation?.id) {
  						this.streamConnectionState = state;
  					}
@@ -1280,11 +1504,11 @@ index ec20ecd34..f16cf6adc 100644
  	}
  
  	syncLoadingStateForChat(convId: string): void {
-diff --git a/tools/ui/src/lib/tosh/download.ts b/tools/ui/src/lib/tosh/download.ts
+diff --git a/ui/apps/chat/src/lib/tosh/download.ts b/ui/apps/chat/src/lib/tosh/download.ts
 new file mode 100644
 index 000000000..213864fec
 --- /dev/null
-+++ b/tools/ui/src/lib/tosh/download.ts
++++ b/ui/apps/chat/src/lib/tosh/download.ts
 @@ -0,0 +1,18 @@
 +export function download(name: string, data: BlobPart, type: string): void {
 +	const url = URL.createObjectURL(new Blob([data], { type }));
@@ -1304,18 +1528,18 @@ index 000000000..213864fec
 +
 +	return (cleaned || fallback).slice(0, 80);
 +}
-diff --git a/tools/ui/src/lib/tosh/map.ts b/tools/ui/src/lib/tosh/map.ts
+diff --git a/ui/apps/chat/src/lib/tosh/map.ts b/ui/apps/chat/src/lib/tosh/map.ts
 new file mode 100644
-index 000000000..e769ad886
+index 000000000..569a0183e
 --- /dev/null
-+++ b/tools/ui/src/lib/tosh/map.ts
-@@ -0,0 +1,232 @@
++++ b/ui/apps/chat/src/lib/tosh/map.ts
+@@ -0,0 +1,237 @@
 +import { fileStem } from './download';
-+import { API_CHAT } from '$lib/constants';
-+import type { ToshMapLayer, ToshMapRequest } from '$lib/types';
-+import type { LngLatBoundsLike, StyleSpecification } from 'maplibre-gl';
-+import { getJsonHeaders } from '$lib/utils/api-headers';
++import { API_CHAT } from '#lib/constants/index.ts';
++import type { ToshMapLayer, ToshMapRequest } from '#lib/types/index.ts';
++import { getJsonHeaders } from '#lib/utils/api-headers.ts';
 +import { strToU8, zipSync } from 'fflate';
++import type { LngLatBoundsLike, StyleSpecification } from 'maplibre-gl';
 +
 +/** The features of an answer's map, fetched from the agent with the calls it kept; the model is not involved. */
 +export async function fetchMap(
@@ -1441,6 +1665,7 @@ index 000000000..e769ad886
 +		.map((r) => r.trim())
 +		.filter(Boolean);
 +	const regions: string[] = [];
++
 +	let labels = settings.mapLabels !== false;
 +
 +	for (const entry of listed) {
@@ -1448,6 +1673,7 @@ index 000000000..e769ad886
 +
 +		if (!/\.json$/i.test(url.pathname)) {
 +			regions.push(url.href);
++
 +			continue;
 +		}
 +
@@ -1455,6 +1681,7 @@ index 000000000..e769ad886
 +			const index = await (await fetch(url, { cache: 'no-store' })).json();
 +
 +			for (const file of index.regions ?? []) regions.push(new URL(String(file), url).href);
++
 +			if (index.labels === false) labels = false;
 +		} catch {
 +			// an index that cannot be read adds no region
@@ -1495,7 +1722,9 @@ index 000000000..e769ad886
 +		// one ground for all the regions, under every one of them
 +		for (const layer of layers(name, namedFlavor(flavor), { lang })) {
 +			if (index > 0 && layer.type === 'background') continue;
++
 +			if (!labels && layer.type === 'symbol') continue;
++
 +			drawn.push({ ...layer, id: `${name}-${layer.id}` } as StyleSpecification['layers'][number]);
 +		}
 +	});
@@ -1513,10 +1742,10 @@ index 000000000..e769ad886
 +
 +/** The box around every feature of the layers, or null when they hold none. */
 +export function bounds(layers: ToshMapLayer[]): LngLatBoundsLike | null {
-+	let west = Infinity,
++	let east = -Infinity,
++		north = -Infinity,
 +		south = Infinity,
-+		east = -Infinity,
-+		north = -Infinity;
++		west = Infinity;
 +
 +	const visit = (value: unknown) => {
 +		if (!Array.isArray(value)) return;
@@ -1542,14 +1771,14 @@ index 000000000..e769ad886
 +				[east, north]
 +			];
 +}
-diff --git a/tools/ui/src/lib/tosh/shapefile.ts b/tools/ui/src/lib/tosh/shapefile.ts
+diff --git a/ui/apps/chat/src/lib/tosh/shapefile.ts b/ui/apps/chat/src/lib/tosh/shapefile.ts
 new file mode 100644
-index 000000000..a1f6515be
+index 000000000..13afb5602
 --- /dev/null
-+++ b/tools/ui/src/lib/tosh/shapefile.ts
++++ b/ui/apps/chat/src/lib/tosh/shapefile.ts
 @@ -0,0 +1,226 @@
-+import type { ToshSketch } from '$lib/types';
-+import { notice, placed } from '$lib/tosh/sketch';
++import { notice, placed } from '#lib/tosh/sketch.ts';
++import type { ToshSketch } from '#lib/types/index.ts';
 +
 +const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
 +	let c = n;
@@ -1574,30 +1803,12 @@ index 000000000..a1f6515be
 +		return this.parts.length;
 +	}
 +
-+	u8(...values: number[]): this {
-+		this.parts.push(...values.map((v) => v & 0xff));
-+
-+		return this;
-+	}
-+
-+	le16(value: number): this {
-+		return this.u8(value, value >>> 8);
-+	}
-+
-+	le32(value: number): this {
-+		return this.u8(value, value >>> 8, value >>> 16, value >>> 24);
++	array(): Uint8Array<ArrayBuffer> {
++		return Uint8Array.from(this.parts);
 +	}
 +
 +	be32(value: number): this {
 +		return this.u8(value >>> 24, value >>> 16, value >>> 8, value);
-+	}
-+
-+	double(value: number): this {
-+		const view = new DataView(new ArrayBuffer(8));
-+
-+		view.setFloat64(0, value, true);
-+
-+		return this.u8(...new Uint8Array(view.buffer));
 +	}
 +
 +	bytes(data: Uint8Array | Bytes): this {
@@ -1608,8 +1819,26 @@ index 000000000..a1f6515be
 +		return this;
 +	}
 +
-+	array(): Uint8Array<ArrayBuffer> {
-+		return Uint8Array.from(this.parts);
++	double(value: number): this {
++		const view = new DataView(new ArrayBuffer(8));
++
++		view.setFloat64(0, value, true);
++
++		return this.u8(...new Uint8Array(view.buffer));
++	}
++
++	le16(value: number): this {
++		return this.u8(value, value >>> 8);
++	}
++
++	le32(value: number): this {
++		return this.u8(value, value >>> 8, value >>> 16, value >>> 24);
++	}
++
++	u8(...values: number[]): this {
++		this.parts.push(...values.map((v) => v & 0xff));
++
++		return this;
 +	}
 +}
 +
@@ -1762,25 +1991,25 @@ index 000000000..a1f6515be
 +	if (note) fields.push(['NOTE', note]);
 +
 +	const files = [
-+		{ name: `${stem}.shp`, data: shp.array() },
-+		{ name: `${stem}.shx`, data: shx.array() },
-+		{ name: `${stem}.dbf`, data: table(fields) },
-+		{ name: `${stem}.cpg`, data: new TextEncoder().encode('UTF-8') }
++		{ data: shp.array(), name: `${stem}.shp` },
++		{ data: shx.array(), name: `${stem}.shx` },
++		{ data: table(fields), name: `${stem}.dbf` },
++		{ data: new TextEncoder().encode('UTF-8'), name: `${stem}.cpg` }
 +	];
 +
 +	if (sketch.prj && sketch.origin) {
-+		files.push({ name: `${stem}.prj`, data: new TextEncoder().encode(sketch.prj) });
++		files.push({ data: new TextEncoder().encode(sketch.prj), name: `${stem}.prj` });
 +	}
 +
 +	return storedZip(files);
 +}
-diff --git a/tools/ui/src/lib/tosh/sketch.ts b/tools/ui/src/lib/tosh/sketch.ts
+diff --git a/ui/apps/chat/src/lib/tosh/sketch.ts b/ui/apps/chat/src/lib/tosh/sketch.ts
 new file mode 100644
-index 000000000..71f833bfa
+index 000000000..759a9feca
 --- /dev/null
-+++ b/tools/ui/src/lib/tosh/sketch.ts
-@@ -0,0 +1,326 @@
-+import type { ToshSketch } from '$lib/types';
++++ b/ui/apps/chat/src/lib/tosh/sketch.ts
+@@ -0,0 +1,325 @@
++import type { ToshSketch } from '#lib/types/index.ts';
 +
 +/** How far the last point ends from the first, in the sketch's unit. */
 +export function gap(sketch: ToshSketch): number {
@@ -2084,7 +2313,6 @@ index 000000000..71f833bfa
 +	image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(drawing);
 +	await image.decode();
 +	const canvas = document.createElement('canvas');
-+
 +	const note = notice(sketch);
 +
 +	canvas.width = 2400;
@@ -2106,14 +2334,14 @@ index 000000000..71f833bfa
 +
 +	return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
 +}
-diff --git a/tools/ui/src/lib/types/api.d.ts b/tools/ui/src/lib/types/api.d.ts
-index dbca7ca82..557d73bc1 100644
---- a/tools/ui/src/lib/types/api.d.ts
-+++ b/tools/ui/src/lib/types/api.d.ts
-@@ -1,10 +1,11 @@
+diff --git a/ui/apps/chat/src/lib/types/api.d.ts b/ui/apps/chat/src/lib/types/api.d.ts
+index 02ce391ad..3d644aa63 100644
+--- a/ui/apps/chat/src/lib/types/api.d.ts
++++ b/ui/apps/chat/src/lib/types/api.d.ts
+@@ -1,9 +1,10 @@
  import type { ChatMessagePromptProgress, ChatRole } from './chat';
- import type { ModelSidecar } from '$lib/constants';
 +import type { ToshChunk } from './tosh';
+ import type { ModelSidecar } from '#lib/constants/index.ts';
  import type {
  	ContentPartType,
  	FileTypeAudio,
@@ -2121,7 +2349,6 @@ index dbca7ca82..557d73bc1 100644
  	ServerModelsSseEventType,
  	ServerModelStatus,
  	ServerRole
- } from '$lib/enums';
 @@ -214,16 +215,18 @@ export interface ApiModelDetails {
  		family?: string;
  		families?: string[];
@@ -2141,7 +2368,7 @@ index dbca7ca82..557d73bc1 100644
  		is_processing: boolean;
  		params: {
  			n_predict: number;
-@@ -367,16 +370,17 @@ export interface ApiChatCompletionToolCallDelta {
+@@ -369,16 +372,17 @@ export interface ApiChatCompletionToolCallDelta {
  	function?: ApiChatCompletionToolCallFunctionDelta;
  }
  
@@ -2159,21 +2386,21 @@ index dbca7ca82..557d73bc1 100644
  		metadata?: { model?: string };
  		delta: {
  			content?: string;
-diff --git a/tools/ui/src/lib/types/database.d.ts b/tools/ui/src/lib/types/database.d.ts
-index b19008bec..9235dca5a 100644
---- a/tools/ui/src/lib/types/database.d.ts
-+++ b/tools/ui/src/lib/types/database.d.ts
+diff --git a/ui/apps/chat/src/lib/types/database.d.ts b/ui/apps/chat/src/lib/types/database.d.ts
+index 827c3897e..d2acabcc2 100644
+--- a/ui/apps/chat/src/lib/types/database.d.ts
++++ b/ui/apps/chat/src/lib/types/database.d.ts
 @@ -1,8 +1,9 @@
 +import type { ToshMessageData } from './tosh';
- import { AttachmentType, ReasoningEffort, ToolSource } from '$lib/enums';
- import type { ChatMessageTimings, ChatMessageType, ChatRole } from '$lib/types/chat';
- import type { Group } from '$lib/types/groups';
+ import { AttachmentType, ReasoningEffort, ToolSource } from '#lib/enums/index.ts';
+ import type { ChatMessageTimings, ChatMessageType, ChatRole } from '#lib/types/chat.js';
+ import type { Group } from '#lib/types/groups.js';
  
  /**
   * @deprecated Legacy per-conversation MCP server flags. MCP server enabled
   * state is global now; per-conversation tool policy lives in
   * `disabledTools` / `disabledToolCategories`. Read by the migration only.
-@@ -122,16 +123,18 @@ export interface DatabaseMessage {
+@@ -131,16 +132,18 @@ export interface DatabaseMessage {
  	content: string;
  	parent: string | null;
  	/**
@@ -2192,11 +2419,11 @@ index b19008bec..9235dca5a 100644
  	toolCallId?: string;
  	/** Working directory the tool call ran with (sent via the x-tool-cwd header), stored per call so the UI can show it accurately even after the conversation cwd changes */
  	toolCwd?: string;
-diff --git a/tools/ui/src/lib/types/index.ts b/tools/ui/src/lib/types/index.ts
-index 5c8c5e8b8..1e3a12e64 100644
---- a/tools/ui/src/lib/types/index.ts
-+++ b/tools/ui/src/lib/types/index.ts
-@@ -250,8 +250,16 @@ export type {
+diff --git a/ui/apps/chat/src/lib/types/index.ts b/ui/apps/chat/src/lib/types/index.ts
+index df423b44a..f2f746626 100644
+--- a/ui/apps/chat/src/lib/types/index.ts
++++ b/ui/apps/chat/src/lib/types/index.ts
+@@ -248,8 +248,16 @@ export type {
  	WriteFileTitleMeta
  } from './tools';
  
@@ -2213,24 +2440,24 @@ index 5c8c5e8b8..1e3a12e64 100644
 +	ToshMessageData,
 +	ToshSketch
 +} from './tosh';
-diff --git a/tools/ui/src/lib/types/settings.d.ts b/tools/ui/src/lib/types/settings.d.ts
-index 2d0d95805..78f4a655e 100644
---- a/tools/ui/src/lib/types/settings.d.ts
-+++ b/tools/ui/src/lib/types/settings.d.ts
+diff --git a/ui/apps/chat/src/lib/types/settings.d.ts b/ui/apps/chat/src/lib/types/settings.d.ts
+index 4e1e54dba..583740f17 100644
+--- a/ui/apps/chat/src/lib/types/settings.d.ts
++++ b/ui/apps/chat/src/lib/types/settings.d.ts
 @@ -1,11 +1,12 @@
  import type { ChatMessagePromptProgress, ChatMessageTimings } from './chat';
  import type { DatabaseMessageExtra } from './database';
  import type { OpenAIToolDefinition } from './mcp';
 +import type { ToshChunk } from './tosh';
  import type { Icon } from '@lucide/svelte';
- import type { SETTING_CONFIG_DEFAULT, SETTINGS_SECTION_TITLES } from '$lib/constants';
+ import type { SETTING_CONFIG_DEFAULT, SETTINGS_SECTION_TITLES } from '#lib/constants/index.ts';
  import type {
  	ParameterSource,
  	ReasoningEffort,
  	SettingsFieldType,
+ 	SettingsPlatform,
  	StreamConnectionState,
- 	SyncableParameterType
-@@ -126,16 +127,19 @@ export interface SettingsChatServiceOptions {
+@@ -147,16 +148,19 @@ export interface SettingsChatServiceOptions {
  	// Callbacks
  	onChunk?: (chunk: string) => void;
  	onReasoningChunk?: (chunk: string) => void;
@@ -2250,11 +2477,11 @@ index 2d0d95805..78f4a655e 100644
  		finishReason?: string
  	) => void;
  	onError?: (error: Error) => void;
-diff --git a/tools/ui/src/lib/types/tosh.d.ts b/tools/ui/src/lib/types/tosh.d.ts
+diff --git a/ui/apps/chat/src/lib/types/tosh.d.ts b/ui/apps/chat/src/lib/types/tosh.d.ts
 new file mode 100644
 index 000000000..30f3ddc58
 --- /dev/null
-+++ b/tools/ui/src/lib/types/tosh.d.ts
++++ b/ui/apps/chat/src/lib/types/tosh.d.ts
 @@ -0,0 +1,60 @@
 +/** A call the server's Tosh agent made while it answered, as its progress events report it. */
 +export interface ToshCall {
@@ -2316,46 +2543,30 @@ index 000000000..30f3ddc58
 +	mapRequest?: ToshMapRequest;
 +	map?: { layers: ToshMapLayer[] };
 +}
-diff --git a/tools/ui/src/lib/utils/convert-files-to-extra.ts b/tools/ui/src/lib/utils/convert-files-to-extra.ts
-index 3216de8b9..f9624e0d8 100644
---- a/tools/ui/src/lib/utils/convert-files-to-extra.ts
-+++ b/tools/ui/src/lib/utils/convert-files-to-extra.ts
-@@ -1,15 +1,16 @@
- import { convertPDFToImage, convertPDFToText } from './pdf-processing';
- import { isSvgMimeType, svgBase64UrlToPngDataURL } from './svg-to-png';
- import { isLikelyTextFile, readFileAsText } from './text-files';
- import { isWebpMimeType, webpBase64UrlToPngDataURL } from './webp-to-png';
- import { SETTINGS_KEYS } from '$lib/constants';
- import { AttachmentType, FileTypeCategory, SpecialFileType } from '$lib/enums';
- import { modelsStore } from '$lib/stores/models/index.svelte';
-+import { serverStore } from '$lib/stores/server.svelte';
- import { settingsStore } from '$lib/stores/settings/index.svelte';
- import type { ChatUploadedFile, DatabaseMessageExtra, FileProcessingResult } from '$lib/types';
- import { getFileTypeCategory } from '$lib/utils';
- import { toast } from 'svelte-sonner';
- 
- function readFileAsBase64(file: File): Promise<string> {
- 	return new Promise((resolve, reject) => {
- 		const reader = new FileReader();
-@@ -134,18 +135,23 @@ export async function parseFilesToMessageExtras(
- 					);
- 
- 					shouldProcessAsImages = false;
- 				}
+diff --git a/ui/apps/chat/src/lib/utils/convert-files-to-extra.ts b/ui/apps/chat/src/lib/utils/convert-files-to-extra.ts
+index f5067c409..a72a2ddf0 100644
+--- a/ui/apps/chat/src/lib/utils/convert-files-to-extra.ts
++++ b/ui/apps/chat/src/lib/utils/convert-files-to-extra.ts
+@@ -127,18 +127,24 @@ export async function parseFilesToMessageExtras(
+ 					? modelsStore.props.modelSupportsVision(activeModelId)
+ 					: false;
+ 				// a model without vision gets the text instead, and the setting stays as it is
+ 				const shouldProcessAsImages = Boolean(currentConfig.pdfAsImage) && hasVisionSupport;
  
  				if (shouldProcessAsImages) {
  					// Process PDF as images (only for vision models)
  					try {
--						const images = await convertPDFToImage(file.file);
+-						const images = await convertPdfToImage(file.file, clampPdfDpi(currentConfig.pdfDpi));
 -						// kept for the preview's Text view; the model only receives the images
-+						const images = await convertPDFToImage(
++						const images = await convertPdfToImage(
 +							file.file,
++							clampPdfDpi(currentConfig.pdfDpi),
 +							Number(settingsStore.getConfig(SETTINGS_KEYS.MAX_IMAGE_RESOLUTION)) ||
 +								Number(serverStore.uiSettings?.[SETTINGS_KEYS.MAX_IMAGE_RESOLUTION]) ||
 +								0
 +						);
 +						// kept for the preview's Text view
- 						const content = file.textContent ?? (await convertPDFToText(file.file).catch(() => ''));
+ 						const content = file.textContent ?? (await convertPdfToText(file.file).catch(() => ''));
  
  						// Show success toast for PDF image processing
  						toast.success(
@@ -2363,12 +2574,11 @@ index 3216de8b9..f9624e0d8 100644
  							{
  								duration: 3000
  							}
-diff --git a/tools/ui/src/lib/utils/pdf-processing.ts b/tools/ui/src/lib/utils/pdf-processing.ts
-index b79f8d785..de1407708 100644
---- a/tools/ui/src/lib/utils/pdf-processing.ts
-+++ b/tools/ui/src/lib/utils/pdf-processing.ts
-@@ -81,31 +81,37 @@ export async function convertPDFToText(file: File): Promise<string> {
- 			`Failed to convert PDF to text: ${error instanceof Error ? error.message : 'Unknown error'}`
+diff --git a/ui/apps/chat/src/lib/utils/pdf-processing.ts b/ui/apps/chat/src/lib/utils/pdf-processing.ts
+index d4fcb8746..f6f772f3c 100644
+--- a/ui/apps/chat/src/lib/utils/pdf-processing.ts
++++ b/ui/apps/chat/src/lib/utils/pdf-processing.ts
+@@ -85,33 +85,43 @@ export async function convertPdfToText(file: File): Promise<string> {
  		);
  	}
  }
@@ -2376,29 +2586,35 @@ index b79f8d785..de1407708 100644
  /**
   * Convert PDF pages to PNG images as data URLs
   * @param file - The PDF file to convert
-- * @param scale - Rendering scale factor (default: 1.5)
-+ * @param megapixels - Size each page is drawn at, as the image size setting lets it reach the model (default: scale 1.5)
+  * @param dpi - Rendering DPI (default: 108, the scale the app shipped with)
++ * @param megapixels - Pixels a page may reach the model with, as the image size setting allows; a page is drawn at least that large (0: the DPI alone)
   * @returns Promise resolving to array of PNG data URLs
   */
--export async function convertPDFToImage(file: File, scale: number = 1.5): Promise<string[]> {
-+export async function convertPDFToImage(file: File, megapixels: number = 0): Promise<string[]> {
+ export async function convertPdfToImage(
+ 	file: File,
+-	dpi: number = PDF_RENDERING.DEFAULT_DPI
++	dpi: number = PDF_RENDERING.DEFAULT_DPI,
++	megapixels: number = 0
+ ): Promise<string[]> {
  	if (!browser) {
  		throw new Error('PDF processing is only available in the browser');
  	}
  
  	try {
- 		const buffer = await getFileAsBuffer(file);
+ 		const [pdfjs, buffer] = await Promise.all([loadPdfjs(), getFileAsBuffer(file)]);
  		const doc = await pdfjs.getDocument({ data: buffer }).promise;
  		const pages: Promise<string>[] = [];
++		const dpiScale = pdfDpiToScale(clampPdfDpi(dpi));
++		const defaultScale = pdfDpiToScale(PDF_RENDERING.DEFAULT_DPI);
  
  		for (let i = 1; i <= doc.numPages; i++) {
  			const page = await doc.getPage(i);
 +			const base = page.getViewport({ scale: 1 });
-+			// a scan's figures need the pixels the setting allows; scale 1.5 makes a letter page 1.1 MP
++			// a scan's figures need the pixels the setting allows; the default 108 DPI makes a letter page 1.1 MP
 +			const scale =
 +				megapixels > 0
-+					? Math.max(1.5, Math.sqrt((megapixels * 1e6) / (base.width * base.height)))
-+					: 1.5;
++					? Math.max(dpiScale, Math.sqrt((megapixels * 1e6) / (base.width * base.height)))
++					: dpiScale;
  			const viewport = page.getViewport({ scale });
  			const canvas = document.createElement('canvas');
  			const ctx = canvas.getContext('2d');
@@ -2407,7 +2623,7 @@ index b79f8d785..de1407708 100644
  			canvas.height = viewport.height;
  
  			if (!ctx) {
-@@ -115,17 +121,20 @@ export async function convertPDFToImage(file: File, scale: number = 1.5): Promis
+@@ -121,17 +131,20 @@ export async function convertPdfToImage(
  			const task = page.render({
  				canvas: canvas,
  				canvasContext: ctx,
@@ -2418,7 +2634,7 @@ index b79f8d785..de1407708 100644
  				task.promise.then(() => {
 -					return canvas.toDataURL(MimeTypeImage.PNG);
 +					// a page drawn large is a scan photo by now: JPEG keeps it a few times smaller than PNG
-+					return scale > 1.5
++					return scale > defaultScale
 +						? canvas.toDataURL(MimeTypeImage.JPEG, 0.92)
 +						: canvas.toDataURL(MimeTypeImage.PNG);
  				})
