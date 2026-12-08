@@ -1,0 +1,98 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 4e1cbe1f..2cccded4 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -356,16 +356,20 @@ struct ggml_metal_device_props {
+     // Apple Silicon and AMD RDNA report 32; AMD GCN/Vega report 64. The Metal
+     // kernels assume 32, so a non-32 width signals a wave64 device.
+     int simd_width;
+ 
+     // GCN before Vega reads a dword off a word boundary as the aligned one, so the mat-vec
+     // kernels take a pair of shorts there instead
+     bool needs_aligned_loads;
+ 
++    // gfx803, the only ISA target the tuned decode/prefill paths were measured on. False on
++    // Apple Silicon, Vega and RDNA, and on the other GCN 3/4 targets that share the 8xx range.
++    bool is_polaris;
++
+     bool has_bfloat;
+     bool has_tensor;
+     bool use_residency_sets;
+     bool use_shared_buffers;
+ 
+     enum ggml_metal_device_id device_id;
+     int gpu_family;
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index ce4f8942..c4d28cf8 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1851,41 +1851,68 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+                 {
+                     // amdgpu_gfx<N> names the ISA target: gfx6xx-8xx are GCN 1 to 4, gfx9xx is
+                     // Vega. Older than Vega reads a dword off a word boundary as the aligned
+                     // one. The name is the fallback for macOS 12 and 13, which have no
+                     // architecture property, and it grants the fast path rather than the safe
+                     // one so an unknown card stays correct.
+                     bool tolerant = false;
+                     bool known    = false;
++                    bool polaris  = false;
+                     char how[64]  = "unknown";
+ 
+                     if (@available(macOS 14.0, *)) {
+                         const char * arch = dev->mtl_device.architecture.name.UTF8String;
+                         int gfx = 0;
+                         if (arch != NULL && sscanf(arch, "amdgpu_gfx%d", &gfx) == 1 && gfx > 0) {
+                             tolerant = gfx >= 900;
+                             known    = true;
++                            // the tuned paths were measured on gfx803 (Fiji and Polaris 10/11,
++                            // the Pro 580X included) only. gfx801 (Carrizo) and gfx802 (Tonga)
++                            // are GCN 3 and wave64 as well, so an 8xx range hands them kernels
++                            // nobody ran; a target joins this list together with a measurement.
++                            polaris  = gfx == 803;
+                             snprintf(how, sizeof(how), "%s", arch);
+                         }
+                     }
+                     if (!known) {
+                         const char * name = dev->mtl_device.name.UTF8String;
+                         tolerant = name != NULL &&
+                             (strstr(name, "Vega")          != NULL ||
+                              strstr(name, "Radeon VII")    != NULL ||
+                              strstr(name, "Radeon Pro VII")!= NULL ||
+                              strstr(name, "WX 8200")       != NULL ||
+                              strstr(name, "WX 9100")       != NULL ||
+                              strstr(name, "Instinct MI25") != NULL ||
+                              strstr(name, "Instinct MI50") != NULL ||
+                              strstr(name, "Instinct MI60") != NULL);
++                        // the Polaris boards by full model name: RX 470/480/550/560/570/580/590,
++                        // the Radeon Pro 570/575/580 and their X variants in the 2017-2020 iMacs,
++                        // and the WX 2100/3100/4100/5100/7100.
++                        polaris = name != NULL &&
++                            (strstr(name, "Polaris")           != NULL ||
++                             strstr(name, "Radeon RX 470")     != NULL ||
++                             strstr(name, "Radeon RX 480")     != NULL ||
++                             strstr(name, "Radeon RX 550")     != NULL ||
++                             strstr(name, "Radeon RX 560")     != NULL ||
++                             strstr(name, "Radeon RX 570")     != NULL ||
++                             strstr(name, "Radeon RX 580")     != NULL ||
++                             strstr(name, "Radeon RX 590")     != NULL ||
++                             strstr(name, "Radeon Pro 570")    != NULL ||
++                             strstr(name, "Radeon Pro 575")    != NULL ||
++                             strstr(name, "Radeon Pro 580")    != NULL ||
++                             strstr(name, "Radeon Pro WX 2100")!= NULL ||
++                             strstr(name, "Radeon Pro WX 3100")!= NULL ||
++                             strstr(name, "Radeon Pro WX 4100")!= NULL ||
++                             strstr(name, "Radeon Pro WX 5100")!= NULL ||
++                             strstr(name, "Radeon Pro WX 7100")!= NULL);
+                         snprintf(how, sizeof(how), "name (no architecture before macOS 14)");
+                     }
+                     dev->props.needs_aligned_loads = is_wave64 && !tolerant;
++                    dev->props.is_polaris = is_wave64 && polaris;
+ 
+                     // the macOS 12 driver misreads unaligned mat-vec loads on RDNA too
+                     const bool monterey = [[NSProcessInfo processInfo] operatingSystemVersion].majorVersion < 13 &&
+                                           ![dev->mtl_device supportsFamily:MTLGPUFamilyApple1];
+                     if (monterey && !dev->props.needs_aligned_loads) {
+                         dev->props.needs_aligned_loads = true;
+                         snprintf(how, sizeof(how), "macOS 12");
+                     }

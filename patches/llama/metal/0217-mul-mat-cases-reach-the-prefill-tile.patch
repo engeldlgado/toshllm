@@ -1,0 +1,118 @@
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 307f27dd..f9bcff0d 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -5839,16 +5839,55 @@ struct test_mul_mat_prec_src1_bf16_src0 : public test_mul_mat_prec_src1_bf16 {
+         }
+     }
+     std::string op_desc(ggml_tensor * t) override {
+         GGML_UNUSED(t);
+         return "MUL_MAT_PREC_SRC1_BF16_SRC0";
+     }
+ };
+ 
++// PTQ1_0 with 2-byte batch padding (nb[2] % 4 == 2): test_mul_mat::initialize_tensors() initializes
++// the base tensor sequentially without regard for view strides, splitting batch 1 across block
++// boundaries and turning fp16 scales into NaN; quantize each batch at its actual view offset.
++struct test_mul_mat_ptq1_pad : public test_mul_mat {
++    test_mul_mat_ptq1_pad()
++        : test_mul_mat(GGML_TYPE_PTQ1_0, GGML_TYPE_F32, 64, 64, 256, {2, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 66, 2) {}
++
++    void initialize_tensors(ggml_context * ctx) override {
++        ggml_tensor * a = nullptr;
++        ggml_tensor * b = nullptr;
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            if (strcmp(t->name, "a") == 0) {
++                a = t;
++            } else if (strcmp(t->name, "b") == 0) {
++                b = t;
++            }
++        }
++        GGML_ASSERT(a != nullptr && a->view_src != nullptr && b != nullptr);
++        GGML_ASSERT(a->type == GGML_TYPE_PTQ1_0 && a->ne[3] == 1);
++        GGML_ASSERT(a->nb[2] % 4 == 2);
++
++        std::mt19937 gen(42);
++        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
++        std::vector<uint8_t> raw(ggml_nbytes(a->view_src), 0);
++        std::vector<float> batch_f((size_t) a->ne[0] * (size_t) a->ne[1]);
++        for (int64_t i2 = 0; i2 < a->ne[2]; ++i2) {
++            for (float & v : batch_f) {
++                v = dist(gen);
++            }
++            const size_t off = (size_t) i2 * a->nb[2];
++            GGML_ASSERT(off + (size_t) a->ne[1] * a->nb[1] <= raw.size());
++            ggml_quantize_chunk(GGML_TYPE_PTQ1_0, batch_f.data(), raw.data() + off,
++                                0, a->ne[1], a->ne[0], nullptr);
++        }
++        ggml_backend_tensor_set(a->view_src, raw.data(), 0, raw.size());
++        init_tensor_uniform(b);
++    }
++};
++
+ // FP4 native W4A4 path (default precision)
+ struct test_mul_mat_w4a4 : public test_mul_mat {
+     test_mul_mat_w4a4(ggml_type type_a = GGML_TYPE_NVFP4, ggml_type type_b = GGML_TYPE_F32,
+             int64_t m = 32, int64_t n = 32, int64_t k = 256,
+             std::array<int64_t, 2> bs = {1, 1},
+             std::array<int64_t, 2> nr = {1, 1})
+         : test_mul_mat(type_a, type_b, m, n, k, bs, nr) {}
+     std::string op_desc(ggml_tensor * t) override {
+@@ -12281,16 +12320,57 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         for (ggml_type type_b : {GGML_TYPE_F32}) {
+             if (ggml_blck_size(type_a) != 256) {
+                 test_cases.emplace_back(new test_mul_mat(type_a, type_b, 16, 1, ggml_blck_size(type_a), {1,  1}, {1, 1}));
+             }
+             test_cases.emplace_back(new test_mul_mat(type_a, type_b, 16, 1, 256, {1,  1}, {1, 1}));
+         }
+     }
+ 
++    // The prefill tile the wave64 backend builds for these types wants at least 32 rows and 64
++    // columns, and the generic cases above use 16 rows, so none of them ever reaches it. Rows and
++    // columns sit one either side of both floors and of the 64-wide tile: 31 rows is one below the
++    // floor and has to fall back. K is a whole number of 128-element blocks - one, two, three, four
++    // and 32 of them. PQ2_0 and PTQ1_0 have 128-element blocks, so they reach all of those, and the
++    // gate's 256-element multiple is what refuses K of 128 and 384 for them; Q4_K and Q6_K have
++    // 256-element blocks, so they only ever reach 256, 512 and 4096. Block-sized K only, or
++    // ggml_new_tensor rejects the type.
++    for (ggml_type type_a : {GGML_TYPE_PQ2_0, GGML_TYPE_PTQ1_0, GGML_TYPE_Q4_K, GGML_TYPE_Q6_K}) {
++        const int64_t blck = ggml_blck_size(type_a);
++        for (int64_t k : {128, 256, 384, 512, 4096}) {
++            if (k % blck != 0) {
++                continue;
++            }
++            for (int64_t m : {31, 32, 64, 65}) {
++                for (int64_t n : {63, 64, 65}) {
++                    test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}));
++                }
++            }
++        }
++        // Three shapes that are not a plain contiguous batch, and that the tile takes rather than
++        // refuses. A wider activation batch than the weight batch is served by dividing the tile's
++        // batch indices by r2 and r3. Weights whose batches are 66 rows apart keep every stride the
++        // gate asks of them: Q4_K nb % 16 == 0 (66*144), Q6_K and PQ2_0 nb % 2 == 0 (66*210 and
++        // 66*68), and PTQ1_0 nb % 4 == 0 (66*56).
++        // A K view that starts one block in moves the weight data by 144, 210, 28 or 34 bytes, and
++        // only the Q4_K offset is still a multiple of 16, so Q6_K, PTQ1_0 and PQ2_0 drop to the
++        // fallback while Q4_K stays in the tile - a Q4_K block is 144 bytes, nine 16-byte units. The
++        // gate's `!bc_inp` cannot be reached from here at all: bc_inp is the K % 32 flag and K is a
++        // multiple of 128 or 256 for every type. The fallback itself is covered by the generic cases
++        // above and by the 31-row case.
++        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 64, 64, 256, {1, 1}, {2, 1}));
++        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 64, 64, 256, {2, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 66, 0));
++        const int64_t k_v  = 256 + blck;
++        const size_t off_a = ggml_row_size(type_a, k_v) - ggml_row_size(type_a, 256);
++        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 64, 64, 256, {1, 1}, {1, 1}, {0, 1, 2, 3}, k_v, 1, false, 0, 0, off_a));
++    }
++
++    // PTQ1_0 with 2-byte batch padding (nb[2] % 4 == 2) exercises the % 4 stride guard fallback
++    test_cases.emplace_back(new test_mul_mat_ptq1_pad());
++
+     // Test IQP panel path for all grid IQ types
+     for (ggml_type type_a : {GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S, GGML_TYPE_IQ3_XXS,
+                              GGML_TYPE_IQ3_S, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M, GGML_TYPE_IQ4_XS}) {
+         test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 16, 10, 256, {1, 1}, {1, 1}));
+     }
+ #else
+     // m = a rows
+     // n = b rows
