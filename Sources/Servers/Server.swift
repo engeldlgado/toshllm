@@ -700,12 +700,18 @@ struct ServerSettings {
         return args
     }
 
-    /// Context sizes to offer for a model: powers of two up to what it was trained for (1M when the
-    /// file does not say), plus that exact size when it is not a power of two.
+    /// Context sizes to offer for a model: powers of two plus intermediate steps (96k, 160k–224k,
+    /// 384k) up to what it was trained for (1M when the file does not say), plus that exact size
+    /// when it is not already in the list.
     static func contextChoices(modelPath: String, from lowest: Int = 4096) -> [Int] {
-        let trained = GGUFMetadataCache.metadata(at: modelPath)?.trainedContext
-        var choices = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
-            .filter { $0 >= lowest && $0 <= (trained ?? 1048576) }
+        contextChoices(trained: GGUFMetadataCache.metadata(at: modelPath)?.trainedContext, from: lowest)
+    }
+
+    static func contextChoices(trained: Int?, from lowest: Int = 4096) -> [Int] {
+        var choices = [
+            4096, 8192, 16384, 32768, 65536, 98304,
+            131072, 163840, 196608, 229376, 262144, 393216, 524288, 1048576,
+        ].filter { $0 >= lowest && $0 <= (trained ?? 1048576) }
         if let trained, trained > (choices.last ?? 0) { choices.append(trained) }
         return choices.isEmpty ? [lowest] : choices
     }
