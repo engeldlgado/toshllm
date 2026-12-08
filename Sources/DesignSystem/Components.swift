@@ -138,7 +138,7 @@ private struct GPUPickerRow: View {
                     .foregroundStyle(selected ? (color ?? Color.accentColor) : Color.secondary.opacity(0.5))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(gpu.name).font(.system(size: 12)).lineLimit(1)
-                    Text("#\(gpu.index) · \(gpu.vramGB) GB")
+                    Text("\(gpu.backendLabel) · \(gpu.vramGB) GB")
                         .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
                 }
                 Spacer(minLength: 6)
@@ -186,7 +186,7 @@ private struct GPUPickerPanel: View {
 
     @EnvironmentObject var loc: Localizer
 
-    private var splitEligible: [GPUDevice] { gpus.filter { !$0.isIntegrated } }
+    private var splitEligible: [GPUDevice] { gpus.filter { $0.isMetalDevice && !$0.isIntegrated } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -272,6 +272,7 @@ struct GPUMultiPicker: View {
     let defaultTitle: String
     var width: CGFloat = 230
     var help: String = ""
+    var showsCUDA = true
     let onDefault: () -> Void
     let onSelect: ([Int]) -> Void
     let onToggle: (Int) -> Void
@@ -300,7 +301,7 @@ struct GPUMultiPicker: View {
         .buttonStyle(.plain)
         .help(help)
         .popover(isPresented: $open, arrowEdge: .bottom) {
-            let gpus = hardware.gpus
+            let gpus = ServerController.availableGPUs().filter { showsCUDA || $0.isMetalDevice }
             GPUPickerPanel(gpus: gpus, sections: GPUPickerLayout.sections(gpus, loc: loc),
                            selection: selection,
                            defaultTitle: defaultTitle, onDefault: onDefault,
@@ -332,7 +333,9 @@ struct GPUSelectionMenu: View {
     private var label: String {
         let sel = selection
         if sel.count >= 2 { return loc.t("Reparto · %@ GPUs", "Split · %@ GPUs", "\(sel.count)") }
-        if let i = sel.first, let g = hardware.gpus.first(where: { $0.index == i }) { return g.name }
+        if let i = sel.first, let g = ServerController.availableGPUs().first(where: { $0.index == i }) {
+            return g.pickerName
+        }
         return loc.t("GPU predeterminada", "Default GPU")
     }
 
@@ -342,7 +345,11 @@ struct GPUSelectionMenu: View {
     }
 
     private func toggle(_ i: Int) {
-        var sel = selection
+        if CUDAGPUIdentity.isCUDAID(i) {
+            select(selection.contains(i) ? [] : [i])
+            return
+        }
+        var sel = selection.filter { !CUDAGPUIdentity.isCUDAID($0) }
         if sel.contains(i) { sel.remove(i) } else { sel.insert(i) }
         select(sel.sorted())
     }

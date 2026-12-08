@@ -130,15 +130,19 @@ struct SettingsView: View {
     private var currentModelIsVision: Bool {
         ModelTraitsCache.cached(for: modelPath)?.hasVision == true
     }
-    private var splitSelection: [Int] { ServerSettings.gpuList(fromCSV: gpuListCSV) }
+    private var availableGPUs: [GPUDevice] { ServerController.availableGPUs() }
+    private var metalGPUCount: Int { availableGPUs.filter(\.isMetalDevice).count }
+    private var splitSelection: [Int] {
+        ServerSettings.gpuList(fromCSV: gpuListCSV).filter { !CUDAGPUIdentity.isCUDAID($0) }
+    }
     private var peerGroupShortcuts: [(label: String, indices: [Int])] {
-        GPUPeerTopology.groups(of: hardware.gpus)
+        GPUPeerTopology.groups(of: availableGPUs)
     }
     /// GPUs the split will actually use, which is what decides whether a tensor split
     /// still holds its generation speed.
     private var splitTargetCount: Int {
         if splitSelection.count >= 2 { return splitSelection.count }
-        return multiGPUCount > 0 ? min(multiGPUCount, hardware.gpus.count) : hardware.gpus.count
+        return multiGPUCount > 0 ? min(multiGPUCount, metalGPUCount) : metalGPUCount
     }
     /// Widths that divide the split evenly and leave more than one row; two GPUs
     /// have none.
@@ -690,29 +694,38 @@ struct SettingsView: View {
             }
 
             Section(loc.t("GPU y memoria", "GPU & memory")) {
-                LabeledContent(loc.t("GPU (Metal)", "GPU (Metal)")) {
+                LabeledContent("GPU") {
                     ToshDropdown(selection: $gpuIndex, options: [.init(value: -1, title: loc.t("Predeterminada", "Default"))]
-                        + hardware.gpus.map {
-                            .init(value: $0.index, title: "\($0.index): \($0.name) · \($0.vramGB) GB")
+                        + availableGPUs.map {
+                            .init(value: $0.index, title: "\($0.pickerName) · \($0.vramGB) GB")
                         }, width: 220)
                 }
                 .settingsGlyph("cpu")
                 .infoTip(loc.t("Qué GPU usa el servidor si tienes varias. 'Predeterminada' deja elegir a Metal.",
                             "Which GPU the server uses if you have several. 'Default' lets Metal choose."))
-                .disabled(multiGPU)
-                if hardware.gpus.count > 1 {
+                .onChange(of: gpuIndex) { _, index in
+                    if index >= 0 {
+                        multiGPU = false
+                        gpuListCSV = ""
+                    }
+                }
+                if metalGPUCount > 1 {
                     Toggle(loc.t("Repartir el modelo entre todas las GPUs (experimental)",
                                  "Split model across all GPUs (experimental)"), isOn: $multiGPU)
                         .onChange(of: multiGPU) { _, on in
-                            if !on { gpuListCSV = "" }
+                            if on {
+                                gpuIndex = -1
+                            } else {
+                                gpuListCSV = ""
+                            }
                         }
                         .settingsGlyph("square.split.2x1")
                         .infoTip(loc.t("Reparte el modelo entre todas las GPUs detectadas (--split-mode) en vez de usar una sola, p. ej. para cargar un modelo que no cabe en una. Anula el selector de arriba.",
                                     "Splits the model across all detected GPUs (--split-mode) instead of using one, e.g. to load a model that doesn't fit on a single card. Overrides the picker above."))
-                    if multiGPU && hardware.gpus.count > 2 && splitSelection.count < 2 {
+                    if multiGPU && metalGPUCount > 2 && splitSelection.count < 2 {
                         LabeledContent(loc.t("GPUs a usar", "GPUs to use")) {
-                            ToshDropdown(selection: $multiGPUCount, options: [.init(value: 0, title: loc.t("Todas (%@)", "All (%@)", "\(hardware.gpus.count)"))]
-                                + (2...hardware.gpus.count).map { .init(value: $0, title: "\($0)") }, width: 130)
+                            ToshDropdown(selection: $multiGPUCount, options: [.init(value: 0, title: loc.t("Todas (%@)", "All (%@)", "\(metalGPUCount)"))]
+                                + (2...metalGPUCount).map { .init(value: $0, title: "\($0)") }, width: 130)
                         }
                         .settingsGlyph("number")
                         .infoTip(loc.t("Cuántas GPUs repartir. Más GPUs = prompt más rápido; menos GPUs = generación más rápida (menos sincronización entre tarjetas).",
@@ -726,6 +739,7 @@ struct SettingsView: View {
                                     : loc.t("Todas", "All"),
                                 selection: Set(splitSelection),
                                 defaultTitle: loc.t("Todas", "All"),
+                                showsCUDA: false,
                                 onDefault: { gpuListCSV = "" },
                                 onSelect: { gpuListCSV = $0.sorted().map(String.init).joined(separator: ",") },
                                 onToggle: toggleSplitGPU)

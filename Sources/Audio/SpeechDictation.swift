@@ -32,34 +32,30 @@ final class SpeechDictationController: ObservableObject {
     private var transcriptionID: UUID?
     private static let serverPort = 18_091
 
-    static var binary: String {
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin-audio/whisper-cli").path,
-           FileManager.default.isExecutableFile(atPath: bundled) {
-            return bundled
-        }
-        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("vendor/whisper.cpp/build-static/bin/whisper-cli").path
+    nonisolated static var binary: String {
+        CUDAJobRouting.mediaBinary("whisper-cli", backend: .metal)
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("vendor/whisper.cpp/build-static/bin/whisper-cli").path
     }
 
-    static var engineInstalled: Bool {
+    nonisolated static var engineInstalled: Bool {
         FileManager.default.isExecutableFile(atPath: binary)
+            || CUDAJobRouting.mediaBinary("whisper-cli") != nil
     }
 
-    static var serverBinary: String {
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("bin-audio/whisper-server").path,
-           FileManager.default.isExecutableFile(atPath: bundled) {
-            return bundled
-        }
-        return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("vendor/whisper.cpp/build-static/bin/whisper-server").path
+    nonisolated static var serverBinary: String {
+        CUDAJobRouting.mediaBinary("whisper-server", backend: .metal)
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("vendor/whisper.cpp/build-static/bin/whisper-server").path
     }
 
-    static var persistentEngineInstalled: Bool {
+    nonisolated static var persistentEngineInstalled: Bool {
         FileManager.default.isExecutableFile(atPath: serverBinary)
+            || CUDAJobRouting.mediaBinary("whisper-server") != nil
     }
 
     nonisolated static func runtimeEnvironment(base: [String: String]) -> [String: String] {
-        var environment = base
+        var environment = CUDAJobRouting.metalEnvironment(base: base)
         environment["GGML_METAL_CONCURRENCY_DISABLE"] = "1"
         environment["GGML_METAL_SHARED_BUFFERS_DISABLE"] = "1"
         environment["TOSH_FA_AMD"] = "1"
@@ -177,11 +173,36 @@ final class SpeechDictationController: ObservableObject {
                    loadPolicy: loadPolicy, withTimestamps: false)
     }
 
+    nonisolated static func whisperLaunch(
+        gpuIndex: Int,
+        persistent: Bool,
+        baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> (binary: String, environment: [String: String], ordinal: Int)? {
+        if CUDAGPUIdentity.isCUDAID(gpuIndex) {
+            let name = persistent ? "whisper-server" : "whisper-cli"
+            guard let launch = CUDAJobRouting.mediaLaunch(name, gpuIndex: gpuIndex, base: baseEnvironment) else {
+                return nil
+            }
+            return (launch.binary, launch.environment, 0)
+        }
+        var environment = Self.runtimeEnvironment(base: baseEnvironment)
+        if let metal = CUDAJobRouting.metalDevice(gpuIndex) {
+            environment["GGML_METAL_DEVICE_INDEX"] = String(metal.index)
+        }
+        return (persistent ? Self.serverBinary : Self.binary, environment, 0)
+    }
+
     private func runWhisper(audioURL: URL, modelURL: URL, gpuIndex: Int,
                             loadPolicy: WhisperLoadPolicy, withTimestamps: Bool) {
         if loadPolicy == .alwaysLoaded {
             runWithPersistentServer(audioURL: audioURL, modelURL: modelURL,
                                     gpuIndex: gpuIndex, withTimestamps: withTimestamps)
+            return
+        }
+        guard let launch = Self.whisperLaunch(gpuIndex: gpuIndex, persistent: false) else {
+            error = "CUDA transcription requires the running firmware service and prebuilt whisper-cli."
+            statusText = ""
+            onFailure?()
             return
         }
         let outputBase = FileManager.default.temporaryDirectory
@@ -192,19 +213,18 @@ final class SpeechDictationController: ObservableObject {
         let p = Process()
         let runID = UUID()
         transcriptionID = runID
-        p.executableURL = URL(fileURLWithPath: Self.binary)
+        p.executableURL = URL(fileURLWithPath: launch.binary)
         var arguments = [
             "-m", modelURL.path,
             "-f", audioURL.path,
             "-l", "auto",
-            "-dev", String(max(0, gpuIndex)),
+            "-dev", String(launch.ordinal),
             "-t", String(max(1, min(8, ProcessInfo.processInfo.activeProcessorCount))),
             "-np", "-of", outputBase.path
         ]
         arguments += withTimestamps ? ["-oj"] : ["-nt", "-otxt"]
         p.arguments = arguments
-        // AMD Flash Attention remains opt-in after Metal initializes.
-        p.environment = Self.runtimeEnvironment(base: ProcessInfo.processInfo.environment)
+        p.environment = launch.environment
         p.standardOutput = FileHandle.nullDevice
         let diagnostics = Pipe()
         p.standardError = diagnostics
@@ -293,25 +313,34 @@ final class SpeechDictationController: ObservableObject {
     }
 
     private func ensureServer(modelURL: URL, gpuIndex: Int) async throws {
-        let normalizedGPU = max(0, gpuIndex)
+        let normalizedGPU = CUDAGPUIdentity.isCUDAID(gpuIndex) ? gpuIndex
+            : (CUDAJobRouting.metalDevice(gpuIndex)?.index ?? 0)
         if serverProcess?.isRunning == true,
            serverModelURL == modelURL, serverGPUIndex == normalizedGPU,
            isModelKeptLoaded { return }
-        if let serverStartTask { try await serverStartTask.value; return }
+        if let serverStartTask {
+            try await serverStartTask.value
+            if serverModelURL == modelURL, serverGPUIndex == normalizedGPU { return }
+        }
+        guard let launch = Self.whisperLaunch(gpuIndex: gpuIndex, persistent: true) else {
+            throw CocoaError(.executableLoad, userInfo: [
+                NSLocalizedDescriptionKey: "CUDA transcription requires the running firmware service and prebuilt whisper-server."
+            ])
+        }
 
         unloadPersistentModel()
         let task = Task { @MainActor in
             let server = Process()
-            server.executableURL = URL(fileURLWithPath: Self.serverBinary)
+            server.executableURL = URL(fileURLWithPath: launch.binary)
             server.arguments = [
                 "-m", modelURL.path,
                 "-l", "auto",
-                "-dev", String(normalizedGPU),
+                "-dev", String(launch.ordinal),
                 "-t", String(max(1, min(8, ProcessInfo.processInfo.activeProcessorCount))),
                 "-bs", "5", "-bo", "5",
                 "--host", "127.0.0.1", "--port", String(Self.serverPort)
             ]
-            server.environment = Self.runtimeEnvironment(base: ProcessInfo.processInfo.environment)
+            server.environment = launch.environment
             server.standardOutput = FileHandle.nullDevice
             let diagnostics = Pipe()
             server.standardError = diagnostics

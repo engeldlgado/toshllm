@@ -443,7 +443,8 @@ private struct DashboardMultiGPUOverview: View {
     @EnvironmentObject private var vram: VRAMMonitor
 
     var body: some View {
-        if vram.gpus.count > 1 || hardware.splitEligibleGPUs.count > 1 {
+        if vram.gpus.count > 1 || vram.gpus.contains(where: { CUDAGPUIdentity.isCUDAID($0.id) })
+            || hardware.splitEligibleGPUs.count > 1 {
             GPUsCard()
         }
     }
@@ -492,9 +493,14 @@ struct MachineCard: View {
             }
             if !machine.model.isEmpty { row("desktopcomputer", machine.model) }
             if !machine.osVersion.isEmpty { row("apple.logo", machine.osVersion) }
-            row("bolt.fill", ServerSettings.isAppleSilicon
-                ? loc.t("Backend: Metal (Apple Silicon)", "Backend: Metal (Apple Silicon)")
-                : loc.t("Backend: Metal (build AMD parcheado)", "Backend: Metal (patched AMD build)"))
+            if machine.gpus.contains(where: \.isCUDA) {
+                row("bolt.fill", machine.gpus.contains(where: \.isMetalDevice)
+                    ? loc.t("Backends: Metal y CUDA", "Backends: Metal and CUDA") : "Backend: CUDA")
+            } else {
+                row("bolt.fill", ServerSettings.isAppleSilicon
+                    ? "Backend: Metal (Apple Silicon)"
+                    : loc.t("Backend: Metal (build AMD parcheado)", "Backend: Metal (patched AMD build)"))
+            }
         }
         .onChange(of: vram.gpus.count) { _, _ in
             machine.gpus = ServerController.availableGPUs(rescan: true)
@@ -649,8 +655,8 @@ struct GPUsCard: View {
     @ViewBuilder private func gpuRow(_ g: GPUStat) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                if vram.gpus.count > 1 {
-                    Text("#\(g.id)")
+                if vram.gpus.count > 1 || CUDAGPUIdentity.isCUDAID(g.id) {
+                    Text(CUDAGPUIdentity.isCUDAID(g.id) ? "CUDA" : "#\(g.id)")
                         .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
                 }
                 Text(g.name).font(.callout).lineLimit(1)

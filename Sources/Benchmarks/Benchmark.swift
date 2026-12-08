@@ -230,10 +230,9 @@ final class BenchmarkController: ObservableObject {
             }
             return
         }
-        let benchPath = URL(fileURLWithPath: settings.serverBinary)
-            .deletingLastPathComponent().appendingPathComponent("llama-bench").path
-        guard FileManager.default.fileExists(atPath: benchPath) else {
-            replaceOutput("llama-bench no encontrado / not found: \(benchPath)")
+        guard let launch = settings.llmLaunch(tool: "llama-bench", arguments: settings.benchmarkArguments) else {
+            replaceOutput(settings.requestsCUDA ? settings.llmUnavailableMessage
+                : "llama-bench no encontrado / not found")
             return
         }
         guard FileManager.default.fileExists(atPath: settings.modelPath) else {
@@ -249,9 +248,9 @@ final class BenchmarkController: ObservableObject {
         running = true
 
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: benchPath)
-        p.arguments = settings.benchmarkArguments
-        p.environment = settings.benchmarkEnvironment
+        p.executableURL = URL(fileURLWithPath: launch.binary)
+        p.arguments = launch.arguments
+        p.environment = launch.environment
 
         let pipe = Pipe()
         p.standardOutput = pipe
@@ -316,10 +315,14 @@ final class BenchmarkController: ObservableObject {
 
         Task {
             defer { running = false; process?.terminate(); process = nil }
+            guard let launch = s.llmLaunch(tool: "llama-server", arguments: s.arguments) else {
+                emit(s.llmUnavailableMessage)
+                return
+            }
             let p = Process()
-            p.executableURL = URL(fileURLWithPath: s.serverBinary)
-            p.arguments = s.arguments
-            p.environment = s.environment
+            p.executableURL = URL(fileURLWithPath: launch.binary)
+            p.arguments = launch.arguments
+            p.environment = launch.environment
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             do { try p.run() } catch {
@@ -465,18 +468,13 @@ final class BenchmarkController: ObservableObject {
         extraArgs: [String] = [],
         environmentOverrides: [String: String?] = [:]
     ) async -> (pp: Double, tg: Double, vram: Double?)? {
-        let benchPath = URL(fileURLWithPath: settings.serverBinary)
-            .deletingLastPathComponent().appendingPathComponent("llama-bench").path
-        guard FileManager.default.fileExists(atPath: benchPath) else { return nil }
-
+        guard let launch = settings.llmLaunch(tool: "llama-bench",
+                                              arguments: settings.benchmarkArguments + extraArgs,
+                                              overrides: environmentOverrides) else { return nil }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: benchPath)
-        p.arguments = settings.benchmarkArguments + extraArgs
-        var environment = settings.benchmarkEnvironment
-        for (key, value) in environmentOverrides {
-            if let value { environment[key] = value } else { environment.removeValue(forKey: key) }
-        }
-        p.environment = environment
+        p.executableURL = URL(fileURLWithPath: launch.binary)
+        p.arguments = launch.arguments
+        p.environment = launch.environment
         let outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("toshllm-sweep-\(UUID().uuidString).log")
         guard FileManager.default.createFile(atPath: outputURL.path, contents: nil),

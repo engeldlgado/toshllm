@@ -449,3 +449,16 @@ fi
 if [ -z "$SKIP_IMAGE" ]; then
     build_image_engine
 fi
+
+# 4. CUDA image engine (opt-in: BUILD_IMAGE_CUDA=1). Intel Mac + TinyGPUCompat driver;
+#    needs the intel-mac-cuda-driver kit next to this repo and a running container runtime
+#    (Apple's `container` or Docker) for the header fetch and the device compile.
+if [ -n "$BUILD_IMAGE_CUDA" ]; then
+    sh scripts/build-image-cuda.sh
+fi
+
+# 5. CUDA speech engine (opt-in: BUILD_WHISPER_CUDA=1). Same kit, same driver; one binary
+#    with BOTH the Metal and the CUDA backend, for RTX 30/40/50 cards behind TinyGPUCompat.
+if [ -n "$BUILD_WHISPER_CUDA" ]; then
+    sh scripts/build-whisper-cuda.sh
+fi
