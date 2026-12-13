@@ -1365,17 +1365,344 @@ final class ServerSettingsTests: XCTestCase {
     }
 
     func testServerDefaultsForRequestsThatBringNone() {
+        func iniLines(_ ini: String) -> [String] { ini.components(separatedBy: .newlines) }
+
         var s = makeSettings()
         XCTAssertFalse(s.arguments.contains("--chat-template-kwargs"), "the model's own default adds nothing")
+        XCTAssertFalse(s.arguments.contains("--reasoning"))
+        XCTAssertFalse(s.arguments.contains("--reasoning-effort"))
         XCTAssertFalse(s.arguments.contains("-n"))
+        let defaultIni = iniLines(s.routerPresetINI(modelPaths: ["/models/dense-4b.gguf"], ncmoeByPath: [:]))
+        XCTAssertFalse(defaultIni.contains { $0.hasPrefix("chat-template-kwargs = ") })
+        XCTAssertFalse(defaultIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(defaultIni.contains { $0.hasPrefix("reasoning-effort = ") })
+
         s.defaultReasoning = "off"
         s.defaultMaxTokens = 4096
         var args = s.arguments
-        XCTAssertEqual(args[args.firstIndex(of: "--chat-template-kwargs")! + 1], #"{"enable_thinking":false}"#)
+        XCTAssertFalse(args.contains("--chat-template-kwargs"))
+        XCTAssertEqual(args[args.firstIndex(of: "--reasoning")! + 1], "off")
+        XCTAssertFalse(args.contains("--reasoning-effort"))
         XCTAssertEqual(args[args.firstIndex(of: "-n")! + 1], "4096")
-        s.defaultReasoning = "high"
-        args = s.arguments
-        XCTAssertEqual(args[args.firstIndex(of: "--chat-template-kwargs")! + 1], #"{"enable_thinking":true,"reasoning_effort":"high"}"#)
+        let offIni = iniLines(s.routerPresetINI(modelPaths: ["/models/dense-4b.gguf"], ncmoeByPath: [:]))
+        XCTAssertTrue(offIni.contains("reasoning = off"))
+        XCTAssertFalse(offIni.contains { $0.hasPrefix("reasoning-effort = ") })
+        XCTAssertFalse(offIni.contains { $0.hasPrefix("chat-template-kwargs = ") })
+
+        for level in ["low", "medium", "high"] {
+            s.defaultReasoning = level
+            args = s.arguments
+            XCTAssertFalse(args.contains("--chat-template-kwargs"))
+            XCTAssertEqual(args[args.firstIndex(of: "--reasoning")! + 1], "on")
+            XCTAssertEqual(args[args.firstIndex(of: "--reasoning-effort")! + 1], level)
+            let ini = iniLines(s.routerPresetINI(modelPaths: ["/models/dense-4b.gguf"], ncmoeByPath: [:]))
+            XCTAssertTrue(ini.contains("reasoning = on"))
+            XCTAssertTrue(ini.contains("reasoning-effort = \(level)"))
+            XCTAssertFalse(ini.contains { $0.hasPrefix("chat-template-kwargs = ") })
+        }
+
+        let routerOpts = ServerSettings.routerPresetOptions("--reasoning on --reasoning-effort medium")
+        XCTAssertEqual(routerOpts.preset.map { "\($0.key)=\($0.value)" },
+                       ["reasoning=on", "reasoning-effort=medium"])
+        XCTAssertEqual(routerOpts.rest, [])
+        let shortOpts = ServerSettings.routerPresetOptions("-rea off")
+        XCTAssertEqual(shortOpts.preset.map { "\($0.key)=\($0.value)" }, ["reasoning=off"])
+        XCTAssertEqual(shortOpts.rest, [])
+        let commentGuarded = ServerSettings.routerPresetOptions("--reasoning on#comment --reasoning-effort low;x")
+        XCTAssertEqual(commentGuarded.preset.count, 0)
+        XCTAssertEqual(commentGuarded.rest, ["--reasoning", "on#comment", "--reasoning-effort", "low;x"])
+    }
+
+    func testReasoningOverrideDropsConflictingDefaults() {
+        func iniLines(_ ini: String) -> [String] { ini.components(separatedBy: .newlines) }
+        let modelPath = "/models/override-reasoning-\(UUID().uuidString).gguf"
+        defer { ServerSettings.setExtraArgs("", forModel: modelPath) }
+
+        var high = makeSettings()
+        high.modelPath = modelPath
+        high.defaultReasoning = "high"
+
+        ServerSettings.setExtraArgs("--reasoning off", forModel: modelPath)
+        let offIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(offIni.contains("reasoning = off"))
+        XCTAssertFalse(offIni.contains("reasoning = on"))
+        XCTAssertFalse(offIni.contains { $0.hasPrefix("reasoning-effort = ") }, "disabling reasoning drops global effort")
+        let offArgs = high.arguments
+        XCTAssertEqual(offArgs.filter { $0 == "--reasoning" }.count, 1)
+        XCTAssertEqual(offArgs[offArgs.firstIndex(of: "--reasoning")! + 1], "off")
+        XCTAssertFalse(offArgs.contains("--reasoning-effort"), "single-server CLI must also drop global effort")
+
+        ServerSettings.setExtraArgs("-rea false", forModel: modelPath)
+        let falseArgs = high.arguments
+        XCTAssertFalse(falseArgs.contains("--reasoning"))
+        XCTAssertFalse(falseArgs.contains("--reasoning-effort"))
+        XCTAssertEqual(falseArgs[falseArgs.firstIndex(of: "-rea")! + 1], "false")
+
+        ServerSettings.setExtraArgs("--reasoning=0", forModel: modelPath)
+        let eqZeroIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(eqZeroIni.contains("reasoning = 0"))
+        XCTAssertFalse(eqZeroIni.contains { $0.hasPrefix("reasoning-effort = ") })
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+
+        ServerSettings.setExtraArgs("--reasoning off --reasoning enabled", forModel: modelPath)
+        let repeatedIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(repeatedIni.contains("reasoning = enabled"))
+        XCTAssertTrue(repeatedIni.contains("reasoning-effort = high"), "last repeated reasoning flag wins")
+        XCTAssertTrue(high.arguments.contains("--reasoning-effort"))
+
+        ServerSettings.setExtraArgs("--reasoning on", forModel: modelPath)
+        let onIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertEqual(onIni.filter { $0 == "reasoning = on" }.count, 1)
+        XCTAssertTrue(onIni.contains("reasoning-effort = high"),
+                      "explicit reasoning=on keeps global reasoning-effort")
+        let onArgs = high.arguments
+        XCTAssertEqual(onArgs.filter { $0 == "--reasoning" }.count, 1)
+        XCTAssertEqual(onArgs[onArgs.firstIndex(of: "--reasoning-effort")! + 1], "high")
+
+        ServerSettings.setExtraArgs("--reasoning auto", forModel: modelPath)
+        let autoIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(autoIni.contains("reasoning = auto"))
+        XCTAssertFalse(autoIni.contains { $0.hasPrefix("reasoning-effort = ") })
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+
+        ServerSettings.setExtraArgs("--reasoning -1", forModel: modelPath)
+        XCTAssertFalse(iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+            .contains { $0.hasPrefix("reasoning-effort = ") })
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+
+        ServerSettings.setExtraArgs("--reasoning-effort low", forModel: modelPath)
+        let lowIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(lowIni.contains("reasoning = on"), "effort refinement keeps global reasoning=on")
+        XCTAssertTrue(lowIni.contains("reasoning-effort = low"))
+        XCTAssertFalse(lowIni.contains("reasoning-effort = high"))
+
+        ServerSettings.setExtraArgs("--reasoning_effort=low", forModel: modelPath)
+        let underscoreIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(underscoreIni.contains("reasoning = on"))
+        XCTAssertTrue(underscoreIni.contains("reasoning-effort = low"))
+        XCTAssertFalse(underscoreIni.contains("reasoning-effort = high"))
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+
+        ServerSettings.setExtraArgs("--reasoning-effort default", forModel: modelPath)
+        let effortDefaultIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(effortDefaultIni.contains("reasoning = on"))
+        XCTAssertTrue(effortDefaultIni.contains("reasoning-effort = default"))
+        XCTAssertFalse(effortDefaultIni.contains("reasoning-effort = high"))
+
+        ServerSettings.setExtraArgs("--reasoning-effort off", forModel: modelPath)
+        let effortOffIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(effortOffIni.contains("reasoning-effort = off"))
+        XCTAssertTrue(effortOffIni.contains("reasoning = off"),
+                      "explicit reasoning-effort=off flips global reasoning=on to off")
+        XCTAssertFalse(effortOffIni.contains("reasoning = on"))
+        let effortOffArgs = high.arguments
+        XCTAssertEqual(effortOffArgs[effortOffArgs.firstIndex(of: "--reasoning")! + 1], "off")
+        XCTAssertEqual(effortOffArgs.filter { $0 == "--reasoning-effort" }.count, 1)
+
+        ServerSettings.setExtraArgs("--reasoning-effort none", forModel: modelPath)
+        let effortNoneIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(effortNoneIni.contains("reasoning = off"))
+        XCTAssertTrue(effortNoneIni.contains("reasoning-effort = none"))
+
+        var off = makeSettings()
+        off.modelPath = modelPath
+        off.defaultReasoning = "off"
+        ServerSettings.setExtraArgs("--reasoning_effort low", forModel: modelPath)
+        let effortOnlyIni = iniLines(off.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(effortOnlyIni.contains("reasoning-effort = low"))
+        XCTAssertFalse(effortOnlyIni.contains("reasoning = off"), "effort override drops global reasoning=off")
+        XCTAssertFalse(off.arguments.contains("--reasoning"))
+
+        ServerSettings.setExtraArgs("--reasoning-effort off", forModel: modelPath)
+        let bothOffIni = iniLines(off.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(bothOffIni.contains("reasoning = off"))
+        XCTAssertTrue(bothOffIni.contains("reasoning-effort = off"))
+
+        ServerSettings.setExtraArgs(#"--chat_template_kwargs '{"enable_thinking":false}'"#, forModel: modelPath)
+        let kwargsIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertFalse(kwargsIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(kwargsIni.contains { $0.hasPrefix("reasoning-effort = ") })
+        XCTAssertFalse(high.arguments.contains("--reasoning"))
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"enable_thinking":true}'"#, forModel: modelPath)
+        XCTAssertFalse(iniLines(off.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+            .contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(off.arguments.contains("--reasoning"))
+        let keepEffortIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertFalse(keepEffortIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertTrue(keepEffortIni.contains("reasoning-effort = high"),
+                      "explicit enable_thinking=true keeps default reasoning-effort")
+        XCTAssertFalse(high.arguments.contains("--reasoning"))
+        XCTAssertTrue(high.arguments.contains("--reasoning-effort"))
+
+        // Non-sticky thinking: later --reasoning on restores effort after earlier enable_thinking=false in CLI.
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"enable_thinking":false}' --reasoning on"#,
+                                   forModel: modelPath)
+        let nonStickyArgs = high.arguments
+        XCTAssertEqual(nonStickyArgs.filter { $0 == "--reasoning" }.count, 1)
+        XCTAssertTrue(nonStickyArgs.contains("--reasoning-effort"))
+
+        // Case-sensitivity matching llama.cpp/Jinja: uppercase OFF/DEFAULT are literal active efforts.
+        ServerSettings.setExtraArgs("--reasoning-effort OFF", forModel: modelPath)
+        let upperOffIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(upperOffIni.contains("reasoning = on"))
+        XCTAssertFalse(upperOffIni.contains("reasoning = off"))
+        XCTAssertFalse(iniLines(off.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+            .contains { $0.hasPrefix("reasoning = ") })
+
+        ServerSettings.setExtraArgs("--reasoning-effort DEFAULT", forModel: modelPath)
+        XCTAssertFalse(iniLines(off.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+            .contains { $0.hasPrefix("reasoning = ") })
+
+        // {"reasoning_effort":"default"} in chat-template-kwargs sets literal string "default", unlike CLI --reasoning-effort default.
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"reasoning_effort":"default"}'"#, forModel: modelPath)
+        XCTAssertFalse(iniLines(off.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+            .contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(off.arguments.contains("--reasoning"))
+
+        // Numeric enable_thinking:1 is rejected by llama.cpp templates as non-boolean (treated invalid).
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"enable_thinking":1}'"#, forModel: modelPath)
+        XCTAssertFalse(high.arguments.contains("--reasoning"))
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"enable_thinking":null}'"#, forModel: modelPath)
+        XCTAssertFalse(iniLines(off.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+            .contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+            .contains { $0.hasPrefix("reasoning = ") })
+
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"reasoning_effort":null}'"#, forModel: modelPath)
+        let nullEffortIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(nullEffortIni.contains("reasoning = on"))
+        XCTAssertFalse(nullEffortIni.contains("reasoning-effort = high"),
+                       "null reasoning_effort drops global effort so router does not overwrite it")
+        XCTAssertTrue(high.arguments.contains("--reasoning"))
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"enable_thinking":false}' --chat-template-kwargs '{"custom":1}'"#,
+                                   forModel: modelPath)
+        let mergedKwargsIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(mergedKwargsIni.contains(#"chat-template-kwargs = {"custom":1,"enable_thinking":false}"#),
+                      "repeated chat-template-kwargs flags merge JSON keys in router INI")
+        XCTAssertFalse(mergedKwargsIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(mergedKwargsIni.contains { $0.hasPrefix("reasoning-effort = ") })
+
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs 'not-json'"#, forModel: modelPath)
+        let badJsonIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertFalse(badJsonIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(badJsonIni.contains { $0.hasPrefix("reasoning-effort = ") })
+        XCTAssertFalse(high.arguments.contains("--reasoning"))
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"reasoning_effort":"low"}'"#, forModel: modelPath)
+        let kwargsEffortIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(kwargsEffortIni.contains("reasoning = on"))
+        XCTAssertFalse(kwargsEffortIni.contains("reasoning-effort = high"))
+        XCTAssertFalse(iniLines(off.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+            .contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertTrue(high.arguments.contains("--reasoning"))
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+        XCTAssertFalse(off.arguments.contains("--reasoning"))
+
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"custom":1}'"#, forModel: modelPath)
+        let customKwargsIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(customKwargsIni.contains("reasoning = on"))
+        XCTAssertTrue(customKwargsIni.contains("reasoning-effort = high"))
+        XCTAssertTrue(high.arguments.contains("--reasoning"))
+        XCTAssertTrue(high.arguments.contains("--reasoning-effort"))
+
+        // Shared extraArgs on the router CLI overlays [alias] presets via llama.cpp preset.merge(base_preset).
+        ServerSettings.setExtraArgs("", forModel: modelPath)
+        high.extraArgs = "--reasoning off"
+        let sharedOffIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertFalse(sharedOffIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(sharedOffIni.contains { $0.hasPrefix("reasoning-effort = ") })
+
+        high.extraArgs = #"--chat-template-kwargs '{"enable_thinking":false}'"#
+        let sharedKwargsIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertFalse(sharedKwargsIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(sharedKwargsIni.contains { $0.hasPrefix("reasoning-effort = ") })
+
+        ServerSettings.setExtraArgs("--reasoning on", forModel: modelPath)
+        high.extraArgs = "--reasoning off"
+        let sharedWinsIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertFalse(sharedWinsIni.contains { $0.hasPrefix("reasoning-effort = ") },
+                       "shared CLI override wins over per-model section in router mode, so effort must drop")
+
+        // Per-model kwargs containing ';' or '#' fall back to router CLI rest, so INI must still drop defaults.
+        high.extraArgs = ""
+        ServerSettings.setExtraArgs(##"--chat-template-kwargs '{"enable_thinking":false,"sep":"#"}'"##, forModel: modelPath)
+        let hashKwargsIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertFalse(hashKwargsIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(hashKwargsIni.contains { $0.hasPrefix("reasoning-effort = ") })
+
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"enable_thinking":false,"sep":";"}'"#, forModel: modelPath)
+        let semiKwargsIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertFalse(semiKwargsIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(semiKwargsIni.contains { $0.hasPrefix("reasoning-effort = ") })
+
+        // LLAMA_ARG_* env overrides in extraArgs must not be overwritten by default CLI/INI flags.
+        ServerSettings.setExtraArgs("LLAMA_ARG_REASONING=off", forModel: modelPath)
+        XCTAssertFalse(high.arguments.contains("--reasoning"))
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+        let envOffIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertFalse(envOffIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(envOffIni.contains { $0.hasPrefix("reasoning-effort = ") })
+
+        ServerSettings.setExtraArgs("LLAMA_ARG_REASONING_EFFORT=low", forModel: modelPath)
+        XCTAssertTrue(high.arguments.contains("--reasoning"))
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+        XCTAssertFalse(off.arguments.contains("--reasoning"))
+
+        ServerSettings.setExtraArgs("LLAMA_ARG_CHAT_TEMPLATE_KWARGS='{\"enable_thinking\":false}'", forModel: modelPath)
+        XCTAssertFalse(high.arguments.contains("--reasoning"))
+        XCTAssertFalse(high.arguments.contains("--reasoning-effort"))
+
+        // Inherited process env LLAMA_ARG_* is respected without overwriting it with app defaults.
+        ServerSettings.setExtraArgs("", forModel: modelPath)
+        high.extraArgs = ""
+        let inheritedOffArgs = high.arguments(baseEnvironment: ["LLAMA_ARG_REASONING": "off"])
+        XCTAssertFalse(inheritedOffArgs.contains("--reasoning"))
+        XCTAssertFalse(inheritedOffArgs.contains("--reasoning-effort"))
+        let inheritedOffIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:],
+                                                            baseEnvironment: ["LLAMA_ARG_REASONING": "off"]))
+        XCTAssertFalse(inheritedOffIni.contains { $0.hasPrefix("reasoning = ") })
+        XCTAssertFalse(inheritedOffIni.contains { $0.hasPrefix("reasoning-effort = ") })
+
+        // Router to_args() ordering: chat-template-kwargs -> reasoning-effort -> reasoning.
+        // Case A: modelINI reasoning-effort=high runs AFTER shared chat-template-kwargs={"reasoning_effort":"off"}.
+        ServerSettings.setExtraArgs("--reasoning-effort high", forModel: modelPath)
+        high.extraArgs = #"--chat-template-kwargs '{"reasoning_effort":"off"}'"#
+        let routerOrderA = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(routerOrderA.contains("reasoning = on"),
+                      "reasoning-effort=high in to_args() overrides kwargs reasoning_effort=off, so reasoning must stay on")
+
+        // Case B: modelINI reasoning-effort=off runs AFTER shared chat-template-kwargs={"reasoning_effort":"high"}.
+        ServerSettings.setExtraArgs("--reasoning-effort off", forModel: modelPath)
+        off.extraArgs = #"--chat-template-kwargs '{"reasoning_effort":"high"}'"#
+        let routerOrderB = iniLines(off.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(routerOrderB.contains("reasoning = off"),
+                      "reasoning-effort=off in to_args() overrides kwargs reasoning_effort=high, so reasoning=off is kept")
+
+        // Router base_preset replaces INI chat-template-kwargs wholesale (not merged).
+        ServerSettings.setExtraArgs(#"--chat-template-kwargs '{"enable_thinking":false}'"#, forModel: modelPath)
+        high.extraArgs = #"--chat-template-kwargs '{"custom_flag":true}'"#
+        let replacedKwargsIni = iniLines(high.routerPresetINI(modelPaths: [modelPath], ncmoeByPath: [:]))
+        XCTAssertTrue(replacedKwargsIni.contains("reasoning = on"))
+        XCTAssertTrue(replacedKwargsIni.contains("reasoning-effort = high"))
+
+        // Non-selected model's LLAMA_ARG_* env and ';'/ '#' rest tokens are not delivered by router, so its defaults stay intact.
+        let otherModel = "/models/other-model-\(UUID().uuidString).gguf"
+        defer { ServerSettings.setExtraArgs("", forModel: otherModel) }
+        high.extraArgs = ""
+        ServerSettings.setExtraArgs("", forModel: modelPath)
+        ServerSettings.setExtraArgs(##"LLAMA_ARG_REASONING=off --chat-template-kwargs '{"enable_thinking":false,"sep":"#"}'"##,
+                                   forModel: otherModel)
+        let multiIni = high.routerPresetINI(modelPaths: [modelPath, otherModel], ncmoeByPath: [:])
+        let otherSection = iniLines(multiIni.components(separatedBy: "\n\n").first { $0.contains(otherModel) } ?? "")
+        XCTAssertTrue(otherSection.contains("reasoning = on"))
+        XCTAssertTrue(otherSection.contains("reasoning-effort = high"))
     }
 
     func testVisionModelDisablesCacheReuseAndDetectsMultimodal() throws {

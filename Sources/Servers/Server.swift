@@ -290,6 +290,10 @@ struct ServerSettings {
     }
 
     var arguments: [String] {
+        arguments(baseEnvironment: ProcessInfo.processInfo.environment)
+    }
+
+    func arguments(baseEnvironment: [String: String]) -> [String] {
         if routerMode { return routerArguments }
         let faValue = launchFlashAttn
         var args = [
@@ -357,8 +361,13 @@ struct ServerSettings {
         if persistCache && effectiveFaAmd {
             args += ["--slot-save-path", Self.slotCacheDir(port: port, settings: self).path]
         }
+        let extra = extraArgTokens
         if reasoningInline { args += ["--reasoning-format", "none"] }
-        if let kwargs = defaultTemplateKwargs { args += ["--chat-template-kwargs", kwargs] }
+        let effectiveEnv = baseEnvironment.merging(extra.env) { _, new in new }
+        let overrides = Self.envReasoningOverrides(effectiveEnv) + Self.scanOptions(extra.cli).map { ($0.key, $0.value) }
+        for (key, value) in defaultReasoningOptions(overriddenBy: overrides) {
+            args += ["--\(key)", value]
+        }
         if defaultMaxTokens > 0 { args += ["-n", String(defaultMaxTokens)] }
         if apiKeyEnabled { args += ["--api-key", Keychain.apiKey()] }
         // A compatible downloaded DFlash draft takes precedence over embedded MTP.
@@ -379,7 +388,7 @@ struct ServerSettings {
             args += Self.mtpDraftWidthArgs(forModel: modelPath, gpuArchitecture: selectedGPUArchitecture)
         }
         args += Self.chatUIArgs
-        args += extraArgTokens.cli
+        args += extra.cli
         return args
     }
 
@@ -501,10 +510,23 @@ struct ServerSettings {
     /// Builds the router's `--models-preset` INI: one `[alias]` section per model,
     /// shared engine config plus per-path ncmoe/mmproj/MTP and the model's own extra arguments.
     func routerPresetINI(modelPaths: [String], ncmoeByPath: [String: Int]) -> String {
+        routerPresetINI(modelPaths: modelPaths, ncmoeByPath: ncmoeByPath,
+                        baseEnvironment: ProcessInfo.processInfo.environment)
+    }
+
+    func routerPresetINI(modelPaths: [String], ncmoeByPath: [String: Int],
+                         baseEnvironment: [String: String]) -> String {
         // Same FA policy as `arguments`: force only for quantized KV.
         let faValue = kvNeedsFlashAttention ? "on" : (effectiveFaAmd ? "auto" : flashAttn)
         var seenAliases = Set<String>()
         var sections: [String] = []
+        let sharedCLI = Self.splitExtraArgs(extraArgs).cli
+        let selectedModelRest = Self.routerPresetOptions(Self.extraArgs(forModel: modelPath)).rest
+        var basePreset: [String: String] = [:]
+        for item in Self.scanOptions(sharedCLI + selectedModelRest) where Self.routerPresetKeys.contains(item.key) {
+            basePreset[item.key] = item.value
+        }
+        let routerEnvPairs = Self.envReasoningOverrides(baseEnvironment.merging(extraArgTokens.env) { _, new in new })
         for path in modelPaths.sorted() {
             var alias = Self.routerAlias(for: path)
             if seenAliases.contains(alias) { alias += "-\(abs(path.hashValue) % 1000)" }
@@ -539,8 +561,18 @@ struct ServerSettings {
                 try? FileManager.default.createDirectory(at: slotDir, withIntermediateDirectories: true)
                 lines.append("slot-save-path = \(slotDir.path)")
             }
+            let own = Self.routerPresetOptions(Self.extraArgs(forModel: path)).preset
+            var mergedPreset = Dictionary(own, uniquingKeysWith: { _, last in last })
+            mergedPreset.merge(basePreset) { _, base in base }
+            var presetPairs: [(key: String, value: String)] = []
+            // Order matches llama.cpp common_preset::to_args() strcmp(args[0]) ("--chat-template-kwargs" < "--reasoning-effort" < "-rea").
+            for key in ["chat-template-kwargs", "reasoning-effort", "reasoning"] {
+                if let val = mergedPreset[key] { presetPairs.append((key, val)) }
+            }
             if reasoningInline { lines.append("reasoning-format = none") }
-            if let kwargs = defaultTemplateKwargs { lines.append("chat-template-kwargs = \(kwargs)") }
+            for (key, value) in defaultReasoningOptions(overriddenBy: routerEnvPairs + presetPairs) {
+                lines.append("\(key) = \(value)")
+            }
             if defaultMaxTokens > 0 { lines.append("n-predict = \(defaultMaxTokens)") }
             if let selection = dflashSelection(modelPath: path, ncmoe: ncmoeByPath[path] ?? 0) {
                 lines.append("model-draft = \(selection.draft)")
@@ -562,7 +594,6 @@ struct ServerSettings {
                     lines.append("spec-draft-n-max = \(n)")
                 }
             }
-            let own = Self.routerPresetOptions(Self.extraArgs(forModel: path)).preset
             let ownKeys = Set(own.map(\.key))
             lines.removeAll { line in
                 guard let eq = line.range(of: " = ") else { return false }
@@ -586,6 +617,7 @@ struct ServerSettings {
         "ngld": "gpu-layers-draft", "spec-draft-ngl": "gpu-layers-draft", "n-gpu-layers-draft": "gpu-layers-draft",
         "ctkd": "cache-type-k-draft", "spec-draft-type-k": "cache-type-k-draft",
         "ctvd": "cache-type-v-draft", "spec-draft-type-v": "cache-type-v-draft",
+        "rea": "reasoning",
     ]
 
     /// Options a model's section can carry. The engine refuses the whole preset over a key it does not know,
@@ -599,26 +631,23 @@ struct ServerSettings {
         "gpu-layers-draft", "cache-type-k-draft", "cache-type-v-draft",
         "temp", "top-k", "top-p", "min-p", "repeat-penalty", "presence-penalty", "frequency-penalty", "seed",
         "n-predict", "chat-template", "chat-template-file", "chat-template-kwargs", "jinja", "no-jinja",
-        "reasoning-format", "reasoning-budget", "rope-scaling", "rope-scale", "rope-freq-base", "yarn-orig-ctx",
+        "reasoning", "reasoning-effort", "reasoning-format", "reasoning-budget", "rope-scaling", "rope-scale", "rope-freq-base", "yarn-orig-ctx",
         "lora", "dynamic-moe",
     ]
 
     /// Options that take a comma-separated list, so repeating one adds to it instead of replacing it.
     nonisolated static let routerListKeys: Set<String> = ["override-tensor", "lora"]
 
-    /// A model's own extra arguments split for the router: the options its preset section can carry, keyed
-    /// without dashes and `true` for a flag given alone, and the rest of the tokens as they were.
-    nonisolated static func routerPresetOptions(_ args: String) -> (preset: [(key: String, value: String)], rest: [String]) {
+    /// Tokenizes CLI option pairs (`--key val`, `--key=val`, `--flag`), normalizing `--` underscores and mapping aliases.
+    private nonisolated static func scanOptions(_ tokens: [String]) -> [(key: String, value: String, raw: [String])] {
         func isOption(_ token: String) -> Bool { token.count > 1 && token.hasPrefix("-") && Double(token) == nil }
-        let tokens = splitExtraArgs(args).cli
-        var preset: [(key: String, value: String)] = []
-        var rest: [String] = []
+        var result: [(key: String, value: String, raw: [String])] = []
         var i = 0
         while i < tokens.count {
             let token = tokens[i]
             i += 1
             guard isOption(token) else {
-                rest.append(token)
+                result.append(("", "", [token]))
                 continue
             }
             var consumed = [token]
@@ -632,16 +661,59 @@ struct ServerSettings {
                 consumed.append(tokens[i])
                 i += 1
             }
+            if token.hasPrefix("--") {
+                name = name.replacingOccurrences(of: "_", with: "-")
+            }
             let key = routerOptionAliases[name] ?? name
+            result.append((key, value, consumed))
+        }
+        return result
+    }
+
+    private nonisolated static func mergedJSONObjects(_ lhs: String, _ rhs: String) -> String? {
+        guard let lhsData = lhs.data(using: .utf8),
+              let rhsData = rhs.data(using: .utf8),
+              var merged = try? JSONSerialization.jsonObject(with: lhsData) as? [String: Any],
+              let incoming = try? JSONSerialization.jsonObject(with: rhsData) as? [String: Any]
+        else { return nil }
+        for (k, v) in incoming { merged[k] = v }
+        guard let data = try? JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let json = String(data: data, encoding: .utf8),
+              !json.contains(where: { $0 == ";" || $0 == "#" })
+        else { return nil }
+        return json
+    }
+
+    private nonisolated static func envReasoningOverrides(_ env: [String: String]) -> [(key: String, value: String)] {
+        var pairs: [(key: String, value: String)] = []
+        if let v = env["LLAMA_ARG_CHAT_TEMPLATE_KWARGS"] { pairs.append(("chat-template-kwargs", v)) }
+        if let v = env["LLAMA_ARG_REASONING"] { pairs.append(("reasoning", v)) }
+        if let v = env["LLAMA_ARG_REASONING_EFFORT"] { pairs.append(("reasoning-effort", v)) }
+        return pairs
+    }
+
+    /// A model's own extra arguments split for the router: the options its preset section can carry, keyed
+    /// without dashes and `true` for a flag given alone, and the rest of the tokens as they were.
+    nonisolated static func routerPresetOptions(_ args: String) -> (preset: [(key: String, value: String)], rest: [String]) {
+        var preset: [(key: String, value: String)] = []
+        var rest: [String] = []
+        for item in scanOptions(splitExtraArgs(args).cli) {
             // the preset reads a value only up to a ; or #
-            guard routerPresetKeys.contains(key), !value.contains(where: { $0 == ";" || $0 == "#" }) else {
-                rest += consumed
+            guard routerPresetKeys.contains(item.key), !item.value.contains(where: { $0 == ";" || $0 == "#" }) else {
+                rest += item.raw
                 continue
             }
-            if let k = preset.firstIndex(where: { $0.key == key }) {
-                preset[k].value = routerListKeys.contains(key) ? preset[k].value + "," + value : value
+            if let k = preset.firstIndex(where: { $0.key == item.key }) {
+                if routerListKeys.contains(item.key) {
+                    preset[k].value += "," + item.value
+                } else if item.key == "chat-template-kwargs",
+                          let merged = mergedJSONObjects(preset[k].value, item.value) {
+                    preset[k].value = merged
+                } else {
+                    preset[k].value = item.value
+                }
             } else {
-                preset.append((key, value))
+                preset.append((item.key, item.value))
             }
         }
         return (preset, rest)
@@ -1092,13 +1164,93 @@ struct ServerSettings {
         guard routerMode || Self.modelIsMoE(at: modelPath) else { return nil }
         return ubatch
     }
-    /// Template defaults for requests that set none; the request's own kwargs override them key by key.
-    var defaultTemplateKwargs: String? {
+    /// Native `--reasoning` / `--reasoning-effort` defaults for requests that set none;
+    /// replaces deprecated `--chat-template-kwargs {"enable_thinking":...}` CLI overrides.
+    var defaultReasoningOptionPairs: [(key: String, value: String)] {
         switch defaultReasoning {
-        case "off": return #"{"enable_thinking":false}"#
-        case "low", "medium", "high": return #"{"enable_thinking":true,"reasoning_effort":"\#(defaultReasoning)"}"#
-        default: return nil
+        case "off": return [("reasoning", "off")]
+        case "low", "medium", "high": return [("reasoning", "on"), ("reasoning-effort", defaultReasoning)]
+        default: return []
         }
+    }
+
+    /// Simulates `llama.cpp` reasoning/effort state over `pairs` and emits only non-conflicting defaults.
+    func defaultReasoningOptions(overriddenBy pairs: [(key: String, value: String)]) -> [(key: String, value: String)] {
+        let base = defaultReasoningOptionPairs
+        guard !base.isEmpty else { return [] }
+
+        enum ThinkingState: Equatable { case unset, on, off, auto, templateNull, invalid }
+        enum EffortState: Equatable { case unset, active(String), off, cleared }
+
+        var thinking: ThinkingState = .unset
+        var effort: EffortState = .unset
+
+        func classifyEffort(_ raw: String, allowDefaultKeyword: Bool) -> EffortState {
+            if allowDefaultKeyword, raw == "default" { return .cleared }
+            if raw == "off" || raw == "none" { return .off }
+            return .active(raw)
+        }
+
+        for pair in pairs {
+            switch pair.key {
+            case "reasoning":
+                if ["on", "enabled", "true", "1"].contains(pair.value) {
+                    thinking = .on
+                } else if ["off", "disabled", "false", "0"].contains(pair.value) {
+                    thinking = .off
+                } else if ["auto", "-1"].contains(pair.value) {
+                    thinking = .auto
+                } else {
+                    thinking = .invalid
+                }
+            case "reasoning-effort":
+                effort = classifyEffort(pair.value, allowDefaultKeyword: true)
+            case "chat-template-kwargs":
+                guard let data = pair.value.data(using: .utf8),
+                      let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                else {
+                    thinking = .invalid
+                    continue
+                }
+                if let val = dict["enable_thinking"] {
+                    if val is NSNull {
+                        thinking = .templateNull
+                    } else if CFGetTypeID(val as AnyObject) == CFBooleanGetTypeID(), let b = val as? Bool {
+                        thinking = b ? .on : .off
+                    } else {
+                        thinking = .invalid
+                    }
+                }
+                if let val = dict["reasoning_effort"] {
+                    if val is NSNull {
+                        effort = .cleared
+                    } else if let str = val as? String {
+                        effort = classifyEffort(str, allowDefaultKeyword: false)
+                    } else {
+                        effort = .active("\(val)")
+                    }
+                }
+            default:
+                break
+            }
+        }
+
+        if thinking == .invalid { return [] }
+
+        if defaultReasoning == "off" {
+            guard thinking == .unset else { return [] }
+            if case .active = effort { return [] }
+            return [("reasoning", "off")]
+        }
+
+        var out: [(key: String, value: String)] = []
+        if thinking == .unset {
+            out.append(("reasoning", effort == .off ? "off" : "on"))
+        }
+        if effort == .unset, thinking == .unset || thinking == .on {
+            out.append(("reasoning-effort", defaultReasoning))
+        }
+        return out
     }
     /// The engine plans memory: MoE models under Auto or forced Dynamic MoE, on one GPU.
     var usesAutoPlan: Bool {
