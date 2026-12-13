@@ -809,6 +809,30 @@ final class ModelDetectionTests: XCTestCase {
         XCTAssertEqual(found, ["Qwen3.6-35B-A3B-Q8_0.gguf"])
     }
 
+    func testQwen4ExpDraftWidthKeepsWave64AtOne() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let qwen4 = dir.appendingPathComponent("Qwen4-35B-A3B.gguf")
+        try writeGGUFWithArchitecture("qwen4exp", to: qwen4)
+        let other = dir.appendingPathComponent("Other-Model.gguf")
+        try writeGGUFWithArchitecture("llama", to: other)
+
+        XCTAssertEqual(ServerSettings.mtpDraftWidth(forModel: qwen4.path, gpuArchitecture: "GCN / Vega"), 1)
+        XCTAssertEqual(ServerSettings.mtpDraftWidthArgs(forModel: qwen4.path, gpuArchitecture: "GCN / Vega"),
+                       ["--spec-draft-n-max", "1"])
+        XCTAssertEqual(ServerSettings.mtpDraftWidth(forModel: qwen4.path, gpuArchitecture: "RDNA 2"), 2)
+        XCTAssertEqual(ServerSettings.mtpDraftWidth(forModel: qwen4.path, gpuArchitecture: "Apple Silicon"), 2)
+        XCTAssertEqual(ServerSettings.mtpDraftWidth(forModel: qwen4.path, gpuArchitecture: nil), 2)
+
+        XCTAssertEqual(ServerSettings.mtpDraftWidth(forModel: other.path, gpuArchitecture: "GCN / Vega"), 1)
+        XCTAssertEqual(ServerSettings.mtpDraftWidth(forModel: other.path, gpuArchitecture: "RDNA 2"), 2)
+        XCTAssertNil(ServerSettings.mtpDraftWidth(forModel: other.path, gpuArchitecture: "Apple Silicon"))
+        XCTAssertNil(ServerSettings.mtpDraftWidth(forModel: other.path, gpuArchitecture: nil))
+    }
+
     private func writeGGUFWithArchitecture(_ arch: String, to url: URL) throws {
         var data = Data("GGUF".utf8)
         func appendUInt32(_ value: UInt32) {

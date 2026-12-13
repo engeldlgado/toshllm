@@ -1337,16 +1337,16 @@ struct ServerSettings {
         UserDefaults.standard.set(heads, forKey: SettingsKeys.mtpHeadByModel)
     }
 
-    /// Draft width for this model on this card. Flash-Next verifies three tokens faster than
-    /// four, so it keeps a width of its own. On AMD the verify pass grows faster than the
-    /// accepted tokens past two drafts on 32-lane cards and past one on 64-lane cards; other
-    /// GPUs keep the engine default. A user width in the extra arguments wins, because those
-    /// are appended after these.
+    /// Draft width for this model on this card. On AMD 64-lane cards the verify pass grows
+    /// faster than the accepted tokens past one draft, so they stay at width 1 for every
+    /// model. Elsewhere, Flash-Next (`qwen4exp`) verifies three tokens faster than four and
+    /// keeps width 2; other models use width 2 on 32-lane AMD cards and keep the engine
+    /// default on other GPUs. A user width in the extra arguments wins, because those are
+    /// appended after these.
     nonisolated static func mtpDraftWidth(forModel path: String, gpuArchitecture: String?) -> Int? {
+        if gpuArchitecture == "GCN / Vega" { return 1 }
         if ggufString("general.architecture", at: path) == "qwen4exp" { return 2 }
-        guard let arch = gpuArchitecture else { return nil }
-        if arch == "GCN / Vega" { return 1 }
-        if arch.hasPrefix("RDNA") { return 2 }
+        if let arch = gpuArchitecture, arch.hasPrefix("RDNA") { return 2 }
         return nil
     }
 
