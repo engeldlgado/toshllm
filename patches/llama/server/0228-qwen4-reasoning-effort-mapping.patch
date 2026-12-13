@@ -1,0 +1,162 @@
+diff --git a/common/parsers/qwen3-coder.cpp b/common/parsers/qwen3-coder.cpp
+index 28f04b91..5408e258 100644
+--- a/common/parsers/qwen3-coder.cpp
++++ b/common/parsers/qwen3-coder.cpp
+@@ -1,20 +1,19 @@
+ #include "parsers.h"
+ 
++#include <algorithm>
++#include <cctype>
++
+ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_template &          tmpl,
+                                                               const autoparser::generation_params & inputs) {
+     common_chat_params data;
+ 
+     const std::string GEN_PREFIX = "<|im_start|>assistant\n";
+ 
+-    data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs);
+-    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs);
+-    data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
+-
+     auto supports_reasoning = tmpl.source().find("<think>") != std::string::npos;
+ 
+     data.supports_thinking = supports_reasoning;
+     data.preserved_tokens  = {
+         "<tool_call>",
+         "</tool_call>",
+     };
+ 
+@@ -30,16 +29,56 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
+         probe.enable_thinking       = false;
+         try {
+             compact_think = string_ends_with(common_chat_template_generation_prompt(tmpl, probe), "<think></think>");
+         } catch (const std::exception &) {
+             // a template that cannot render without thinking keeps the default layout
+         }
+     }
+ 
++    // Qwen4 raises on reasoning_effort values outside (xhigh, high, low, off); normalize case and map
++    // rejected OpenAI client values using the lower-or-equal ladder (medium -> low, max/maximum -> xhigh/high)
++    // without touching permissive templates whose reasoning_effort_rejected list is empty.
++    std::optional<json> additional_context;
++    if (compact_think && inputs.extra_context.is_object() && inputs.extra_context.contains("reasoning_effort") &&
++        inputs.extra_context.at("reasoning_effort").is_string()) {
++        const auto caps       = tmpl.original_caps();
++        const auto & levels   = caps.reasoning_effort_levels;
++        const auto & rejected = caps.reasoning_effort_rejected;
++        const std::string raw = inputs.extra_context.at("reasoning_effort").get<std::string>();
++        std::string effort    = raw;
++        for (char & c : effort) {
++            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++        }
++        auto has = [](const std::vector<std::string> & list, const std::string & v) {
++            return std::find(list.begin(), list.end(), v) != list.end();
++        };
++        if (effort.empty() && !rejected.empty()) {
++            additional_context = json{ { "reasoning_effort", nullptr } };
++        } else if (has(levels, effort) || effort == "off") {
++            if (effort != raw) {
++                additional_context = json{ { "reasoning_effort", effort } };
++            }
++        } else if (!levels.empty() && (has(rejected, effort) || (effort == "maximum" && has(rejected, "max")))) {
++            std::string mapped;
++            if (effort == "minimal" || effort == "medium") {
++                mapped = "low";
++            } else if (effort == "max" || effort == "maximum") {
++                mapped = has(levels, "xhigh") ? "xhigh" : "high";
++            }
++            if (!mapped.empty() && has(levels, mapped)) {
++                additional_context = json{ { "reasoning_effort", mapped } };
++            }
++        }
++    }
++
++    data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs, std::nullopt, std::nullopt, additional_context);
++    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs, std::nullopt, std::nullopt, additional_context);
++    data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
++
+     if (supports_reasoning) {
+         data.thinking_start_tag = "<think>";
+         // Support both </think> and <tool_call> as reasoning end sequences.
+         // The newline variant comes first so it is included in the forced message
+         // <function= is omitted, as it is a workaround for Qwen3-Coder which is not a thinking model
+         data.thinking_end_tags = { "\n</think>", "</think>", "<tool_call>" };
+         if (compact_think) {
+             data.thinking_end_tags = { "</think>", "<tool_call>" };
+diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
+index d3b9459e..904b3725 100644
+--- a/tests/test-chat.cpp
++++ b/tests/test-chat.cpp
+@@ -10003,16 +10003,72 @@ static void test_qwen4_chat_session() {
+     {
+         bool found = false;
+         common_chat_session session(tmpls.get(), nullptr, inputs);
+         for (const auto & d : session.message_delimiters().delimiters) {
+             found |= d.role == COMMON_CHAT_ROLE_TOOL && d.delimiter == "<|im_start|>tool\n";
+         }
+         assert_equals(true, found);
+     }
++
++    // common OpenAI reasoning_effort values and case variants map safely onto Qwen4 supported efforts
++    for (const auto & [effort, expected] : std::vector<std::pair<std::string, std::string>>{
++             { "",        "Reasoning effort is set to high." },
++             { "minimal", "Reasoning effort is set to low." },
++             { "medium",  "Reasoning effort is set to low." },
++             { "Medium",  "Reasoning effort is set to low." },
++             { "low",     "Reasoning effort is set to low." },
++             { "Low",     "Reasoning effort is set to low." },
++             { "high",    "Reasoning effort is set to high." },
++             { "HIGH",    "Reasoning effort is set to high." },
++             { "xhigh",   "Reasoning effort is set to xhigh." },
++             { "max",     "Reasoning effort is set to xhigh." },
++             { "MAX",     "Reasoning effort is set to xhigh." },
++             { "maximum", "Reasoning effort is set to xhigh." },
++             { "Maximum", "Reasoning effort is set to xhigh." } }) {
++        common_chat_templates_inputs eff;
++        eff.messages = { message_user };
++        eff.add_generation_prompt = true;
++        eff.chat_template_kwargs["reasoning_effort"] = json(effort).dump();
++        const auto params = common_chat_templates_apply(tmpls.get(), eff);
++        assert_contains(params.prompt.str(), expected);
++        assert_equals(std::string("<|im_start|>assistant\n<think>"), params.generation_prompt);
++    }
++
++    // "off" (case-insensitive) stays valid when thinking is disabled
++    for (const auto & effort : { "off", "OFF" }) {
++        common_chat_templates_inputs eff;
++        eff.messages = { message_user };
++        eff.add_generation_prompt = true;
++        eff.enable_thinking = false;
++        eff.chat_template_kwargs["reasoning_effort"] = json(effort).dump();
++        const auto params = common_chat_templates_apply(tmpls.get(), eff);
++        assert_contains(params.prompt.str(), "Reasoning effort is set to off.");
++        assert_equals(std::string("<|im_start|>assistant\n<think></think>"), params.generation_prompt);
++    }
++
++    // invalid kwargs values and thinking conflicts still fail instead of silently overriding enable_thinking
++    for (const auto & [thinking, effort] : std::vector<std::pair<bool, std::string>>{
++             { true,  "bogus" },
++             { true,  "none" },
++             { true,  "off" },
++             { false, "medium" } }) {
++        common_chat_templates_inputs eff;
++        eff.messages = { message_user };
++        eff.add_generation_prompt = true;
++        eff.enable_thinking = thinking;
++        eff.chat_template_kwargs["reasoning_effort"] = json(effort).dump();
++        bool threw = false;
++        try {
++            (void) common_chat_templates_apply(tmpls.get(), eff);
++        } catch (const std::exception &) {
++            threw = true;
++        }
++        assert_equals(true, threw);
++    }
+ }
+ 
+ static void test_chat_json_depth() {
+     LOG_DBG("%s\n", __func__);
+     const auto arrays = [](size_t n) {
+         return std::string(n, '[') + std::string(n, ']');
+     };
+     // a schema of n nested array types
