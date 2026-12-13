@@ -1,0 +1,39 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index e269ec84..a0dd1f8f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -35,16 +35,34 @@ static bool ggml_metal_vram_stats(id<MTLDevice> d, int64_t * vfree, int64_t * vu
+     IOObjectRelease(e);
+     if (ps == NULL) {
+         return false;
+     }
+     CFNumberRef f = (CFNumberRef) CFDictionaryGetValue(ps, CFSTR("vramFreeBytes"));
+     CFNumberRef u = (CFNumberRef) CFDictionaryGetValue(ps, CFSTR("inUseVidMemoryBytes"));
+     const bool ok = f != NULL && u != NULL &&
+         CFNumberGetValue(f, kCFNumberSInt64Type, vfree) && CFNumberGetValue(u, kCFNumberSInt64Type, vused);
++    // Discrete AMD drivers hold freed GPU buffers in orphanedReusableVidMemoryBytes until reused;
++    // exclude orphanedNonReusableVidMemoryBytes and add only up to the Metal working-set headroom
++    // so neither double-counting nor *vused >= cap can overflow or shrink the raw vramFreeBytes.
++    int64_t reclaim = 0;
++    CFNumberRef r = (CFNumberRef) CFDictionaryGetValue(ps, CFSTR("orphanedReusableVidMemoryBytes"));
++    if (ok && *vfree >= 0 && r != NULL && CFNumberGetValue(r, kCFNumberSInt64Type, &reclaim) && reclaim > 0) {
++        if (@available(macOS 10.12, iOS 16.0, *)) {
++            const uint64_t rec_max = d.recommendedMaxWorkingSetSize;
++            const int64_t cap = rec_max <= (uint64_t) INT64_MAX ? (int64_t) rec_max : INT64_MAX;
++            if (cap > 0 && *vused >= 0 && *vused < cap) {
++                const int64_t max_free = cap - *vused;
++                if (*vfree < max_free) {
++                    const int64_t headroom = max_free - *vfree;
++                    *vfree += reclaim < headroom ? reclaim : headroom;
++                }
++            }
++        }
++    }
+     CFRelease(ps);
+     return ok;
+ }
+ 
+ #ifdef TOSH_ENABLE_DYNAMIC_MOE
+ static id<MTLDevice> g_vram_dev = nil;
+ static bool ggml_metal_vram_query(int64_t * vfree, int64_t * vused) {
+     return g_vram_dev != nil && ggml_metal_vram_stats(g_vram_dev, vfree, vused);
