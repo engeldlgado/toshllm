@@ -1,0 +1,415 @@
+diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
+--- a/common/tosh-plan.cpp
++++ b/common/tosh-plan.cpp
+@@ -10,10 +10,11 @@
+ #ifdef TOSH_ENABLE_DYNAMIC_MOE
+ #include "tosh-dmoe.h"
+ #endif
+ 
+ #include <algorithm>
++#include <cerrno>
+ #include <climits>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -117,11 +118,50 @@
+     }
+     return false;
+ }
+ 
+ // metadata comes from the first shard, tensors from every shard of a split model
+-moe_info read_moe_info(const char * path, llama_lazy_mode lazy) {
++static bool params_want_mtp(const common_params & params) {
++    return params.load_mtp || std::find(params.speculative.types.begin(),
++                                        params.speculative.types.end(),
++                                        COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
++}
++
++static void strip_mtp_params(common_params & params) {
++    auto & types = params.speculative.types;
++    types.erase(std::remove(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP), types.end());
++    if (types.empty()) {
++        types = { COMMON_SPECULATIVE_TYPE_NONE };
++    }
++    const bool has_other_draft = std::any_of(types.begin(), types.end(), [](enum common_speculative_type t) {
++        return t != COMMON_SPECULATIVE_TYPE_NONE &&
++               t != COMMON_SPECULATIVE_TYPE_DRAFT_MTP &&
++               t != COMMON_SPECULATIVE_TYPE_COUNT &&
++               t != COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE &&
++               t != COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K &&
++               t != COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V &&
++               t != COMMON_SPECULATIVE_TYPE_NGRAM_MOD &&
++               t != COMMON_SPECULATIVE_TYPE_NGRAM_CACHE;
++    });
++    if (!has_other_draft) {
++        params.speculative.draft.mparams = common_params_model();
++    }
++    params.load_mtp = false;
++}
++
++static bool parse_blk_idx(const std::string & s, int & out) {
++    char * end = nullptr;
++    errno = 0;
++    const long v = std::strtol(s.c_str(), &end, 10);
++    if (errno != 0 || end != s.c_str() + s.size() || v < 0 || v > INT_MAX) {
++        return false;
++    }
++    out = (int) v;
++    return true;
++}
++
++moe_info read_moe_info(const char * path, llama_lazy_mode lazy, bool load_mtp = false) {
+     moe_info mi;
+     gguf_init_params gp = { /*.no_alloc =*/ true, /*.ctx =*/ nullptr };
+     gguf_context * g = gguf_init_from_file(path, gp);
+     if (g == nullptr) {
+         mi.error = "cannot read the model file";
+@@ -173,11 +213,20 @@
+         const int n_main   = mi.n_layer - u32_or(arch + ".nextn_predict_layers", 0);
+         int n_recr = 0;
+         for (int il = 0; il < n_main; ++il) n_recr += interval <= 0 || (il + 1) % interval != 0;
+         mi.recr_elems = (double) n_recr*((double) std::max(0, d_conv - 1)*(d_inner + 2*n_group*d_state) + (double) d_state*d_inner);
+     }
+-    const int n_trunk = mi.n_layer - u32_or(arch + ".nextn_predict_layers", 0);
++    const int n_nextn = u32_or(arch + ".nextn_predict_layers", 0);
++    const int n_trunk = mi.n_layer - n_nextn;
++    const bool valid_split = n_nextn > 0 && n_trunk > 0;
++    // bailingmoe2, exaone-moe, dots3note, and hy_v4_flash unconditionally skip il >= n_trunk.
++    const bool always_skips = valid_split && (arch == "bailingmoe2" || arch == "exaone-moe" ||
++                                              arch == "dots3note" || arch == "hy_v4_flash");
++    // step35 and hy_v3 load NextN expert weights without mtp_flags, so they stay active;
++    // graniteswitch repurposes nextn_predict_layers for its attended router layer.
++    const bool has_optional_nextn = valid_split && !always_skips &&
++                                    arch != "step35" && arch != "hy_v3" && arch != "graniteswitch";
+     const int64_t sid = gguf_find_key(g, "split.count");
+     mi.n_split = sid < 0 ? 1 : std::max(1, (int) gguf_get_val_u16(g, sid));
+ 
+     std::vector<std::string> paths = { path };
+     if (mi.n_split > 1) {
+@@ -192,11 +241,16 @@
+             paths.push_back(shard);
+         }
+     }
+ 
+     const std::regex bank("^blk\\.([0-9]+)\\.ffn_(up|down|gate|gate_up)_exps\\.weight$");
++    const std::regex nextn_marker("^blk\\.([0-9]+)\\.nextn\\.");
+     std::vector<double> layer_mib(mi.n_layer + 1, 0.0);
++    std::vector<double> layer_max_mib(mi.n_layer + 1, 0.0);
++    std::vector<uint8_t> layer_gated(mi.n_layer + 1, 0);
++    double extra_bank_mib = 0.0;
++    double extra_max_tensor_mib = 0.0;
+     const bool check_gate_up = arch_fuses_gate_up(arch);
+     struct gate_up_pair {
+         double    gate_mib   = 0;
+         double    up_mib     = 0;
+         ggml_type gate_type  = GGML_TYPE_COUNT;
+@@ -206,10 +260,11 @@
+         int64_t   gate_ne[4] = { 0, 0, 0, 0 };
+         int64_t   up_ne[4]   = { 0, 0, 0, 0 };
+         bool      has_fused  = false;
+     };
+     std::vector<gate_up_pair> pair_info(check_gate_up ? mi.n_layer + 1 : 0);
++    bool has_nextn_marker = false;
+     for (size_t f = 0; f < paths.size(); ++f) {
+         gguf_context * gs = f == 0 ? g : gguf_init_from_file(paths[f].c_str(), gp);
+         if (gs == nullptr) {
+             mi.error = string_format("SPLIT_GGUF_METADATA_ERROR: cannot read shard %zu of %d: %s", f + 1, mi.n_split, paths[f].c_str());
+             break;
+@@ -224,61 +279,82 @@
+             // the loader's rule for the one tensor the archs mark lazy (gemma4, qwen4exp)
+             if (name == "per_layer_token_embd.weight" && lazy != LLAMA_LAZY_MODE_OFF &&
+                 (lazy == LLAMA_LAZY_MODE_ON || mib > 4096.0)) {
+                 mi.lazy_mib += mib;
+             }
++            std::smatch nm;
++            int nm_il = 0;
++            if (has_optional_nextn && name.find(".nextn.") != std::string::npos &&
++                std::regex_search(name, nm, nextn_marker) && parse_blk_idx(nm.str(1), nm_il) && nm_il >= n_trunk) {
++                has_nextn_marker = true;
++            }
+             std::smatch m;
+             if (!std::regex_match(name, m, bank)) {
+                 continue;
+             }
+-            mi.bank_mib += mib;
+-            mi.max_tensor_mib = std::max(mi.max_tensor_mib, mib);
+-            if (m.str(2) == "gate" || m.str(2) == "gate_up") mi.gated = true;
+-            const int il = std::stoi(m[1]);
+-            if (il >= 0 && il < (int) layer_mib.size()) {
+-                layer_mib[il] += mib;
+-                if (check_gate_up) {
+-                    const std::string kind = m[2];
+-                    auto & p = pair_info[il];
+-                    if (kind == "gate_up") {
+-                        p.has_fused = true;
+-                    } else if (kind == "gate" || kind == "up") {
+-                        const int64_t * ne = gguf_get_tensor_ne(gs, i);
+-                        if (ne != nullptr) {
+-                            double & dst_mib     = kind == "gate" ? p.gate_mib   : p.up_mib;
+-                            ggml_type & dst_type = kind == "gate" ? p.gate_type  : p.up_type;
+-                            size_t & dst_shard   = kind == "gate" ? p.gate_shard : p.up_shard;
+-                            int64_t * dst_ne     = kind == "gate" ? p.gate_ne    : p.up_ne;
+-                            dst_mib   = mib;
+-                            dst_type  = gguf_get_tensor_type(gs, i);
+-                            dst_shard = f;
+-                            dst_ne[0] = ne[0]; dst_ne[1] = ne[1]; dst_ne[2] = ne[2]; dst_ne[3] = ne[3];
+-                        }
++            int il = 0;
++            const bool is_gated = m.str(2) == "gate" || m.str(2) == "gate_up";
++            if (!parse_blk_idx(m.str(1), il) || il >= (int) layer_mib.size()) {
++                extra_bank_mib += mib;
++                extra_max_tensor_mib = std::max(extra_max_tensor_mib, mib);
++                if (is_gated) mi.gated = true;
++                continue;
++            }
++            if (is_gated) layer_gated[il] = 1;
++            layer_mib[il] += mib;
++            layer_max_mib[il] = std::max(layer_max_mib[il], mib);
++            if (check_gate_up) {
++                const std::string kind = m[2];
++                auto & p = pair_info[il];
++                if (kind == "gate_up") {
++                    p.has_fused = true;
++                } else if (kind == "gate" || kind == "up") {
++                    const int64_t * ne = gguf_get_tensor_ne(gs, i);
++                    if (ne != nullptr) {
++                        double & dst_mib     = kind == "gate" ? p.gate_mib   : p.up_mib;
++                        ggml_type & dst_type = kind == "gate" ? p.gate_type  : p.up_type;
++                        size_t & dst_shard   = kind == "gate" ? p.gate_shard : p.up_shard;
++                        int64_t * dst_ne     = kind == "gate" ? p.gate_ne    : p.up_ne;
++                        dst_mib   = mib;
++                        dst_type  = gguf_get_tensor_type(gs, i);
++                        dst_shard = f;
++                        dst_ne[0] = ne[0]; dst_ne[1] = ne[1]; dst_ne[2] = ne[2]; dst_ne[3] = ne[3];
+                     }
+                 }
+             }
+         }
+         if (gs != g) gguf_free(gs);
+     }
+     gguf_free(g);
+-    for (const auto & p : pair_info) {
+-        if (!p.has_fused && p.gate_mib > 0 && p.up_mib > 0 &&
+-            p.gate_type == p.up_type && p.gate_shard == p.up_shard &&
+-            p.gate_ne[0] == p.up_ne[0] && p.gate_ne[1] == p.up_ne[1] &&
+-            p.gate_ne[2] == p.up_ne[2] && p.gate_ne[3] == 1 && p.up_ne[3] == 1) {
+-            mi.max_fused_gate_up_mib = std::max(mi.max_fused_gate_up_mib, p.gate_mib + p.up_mib);
+-        }
+-    }
+-    for (int il = std::max(0, n_trunk); il < (int) layer_mib.size(); ++il) {
+-        if (layer_mib[il] <= 0) continue;
+-        mi.nextn_bank_mib += layer_mib[il];
+-        mi.nextn_moe++;
+-    }
++    const bool opt_nextn  = has_optional_nextn && has_nextn_marker;
++    const bool skip_nextn = always_skips || (!load_mtp && opt_nextn);
++    mi.bank_mib += extra_bank_mib;
++    mi.max_tensor_mib = std::max(mi.max_tensor_mib, extra_max_tensor_mib);
+     std::vector<double> sizes;
+-    for (double l : layer_mib) {
++    for (int il = 0; il < (int) layer_mib.size(); ++il) {
++        if (skip_nextn && il >= n_trunk) {
++            continue;
++        }
++        if (layer_gated[il]) mi.gated = true;
++        if (check_gate_up) {
++            const auto & p = pair_info[il];
++            if (!p.has_fused && p.gate_mib > 0 && p.up_mib > 0 &&
++                p.gate_type == p.up_type && p.gate_shard == p.up_shard &&
++                p.gate_ne[0] == p.up_ne[0] && p.gate_ne[1] == p.up_ne[1] &&
++                p.gate_ne[2] == p.up_ne[2] && p.gate_ne[3] == 1 && p.up_ne[3] == 1) {
++                mi.max_fused_gate_up_mib = std::max(mi.max_fused_gate_up_mib, p.gate_mib + p.up_mib);
++            }
++        }
++        const double l = layer_mib[il];
+         if (l <= 0) continue;
++        mi.bank_mib += l;
++        mi.max_tensor_mib = std::max(mi.max_tensor_mib, layer_max_mib[il]);
+         mi.n_moe++;
++        if (opt_nextn && il >= n_trunk) {
++            mi.nextn_bank_mib += l;
++            mi.nextn_moe++;
++        }
+         if (std::none_of(sizes.begin(), sizes.end(), [&](double s) { return std::fabs(s - l) < 1e-6; })) sizes.push_back(l);
+     }
+     for (double s : sizes) mi.warm_floor_mib += s;
+     mi.moe = mi.error.empty() && mi.n_expert > 0 && mi.n_used > 0 && mi.n_moe > 0;
+     return mi;
+@@ -675,11 +751,11 @@
+ 
+ void tosh_plan_checkpoints(common_params & params) {
+     if (params.n_ctx_checkpoints <= 0 || params.model.path.empty()) {
+         return;
+     }
+-    const moe_info mi = read_moe_info(params.model.path.c_str(), params.lazy_mode);
++    const moe_info mi = read_moe_info(params.model.path.c_str(), params.lazy_mode, params_want_mtp(params));
+     if (!mi.error.empty() || mi.recr_elems <= 0) {
+         return;
+     }
+     const double left = read_host_info().available_mib - HOST_MARGIN_MIB;
+     const double ckpt = rs_checkpoint_mib(left, 0.0, mi.recr_elems, params.n_ctx_checkpoints);
+@@ -689,45 +765,39 @@
+                 __func__, fit, ckpt, left, params.n_ctx_checkpoints);
+         params.n_ctx_checkpoints = fit;
+     }
+ }
+ 
+-bool tosh_plan_apply(common_params & params, tosh_plan * out) {
++static bool tosh_plan_apply_impl(common_params & params, tosh_plan * out,
++                                 bool is_replan, bool dropped_arena, bool had_rs_env) {
+     // precedence: TOSH_DMOE_* set by hand, then TOSH_AUTO, then --dynamic-moe, then the standard path
+     const char * mode_env = getenv("TOSH_AUTO");
+     g_runtime_default = params.dynamic_moe;
+     if (mode_env == nullptr && params.dynamic_moe) mode_env = "1";
+     if (mode_env == nullptr || strcmp(mode_env, "0") == 0 || strcmp(mode_env, "off") == 0) {
+         return false;
+     }
+     if (getenv("TOSH_DMOE_CACHE_MIB") != nullptr || getenv("TOSH_DMOE_RESIDENCY") != nullptr) {
+-        LOG_WRN("%s: TOSH_DMOE_* set by hand, the auto plan steps aside\n", __func__);
++        LOG_WRN("%s: TOSH_DMOE_* set by hand, the auto plan steps aside\n", "tosh_plan_apply");
+         return false;
+     }
+     std::string force = (strcmp(mode_env, "1") == 0 || strcmp(mode_env, "auto") == 0) ? "" : mode_env;
+     // nodmoe: auto without mixed execution, the retry after the expert bank could not be locked
+     bool no_dmoe = force == "nodmoe";
+     if (no_dmoe) force.clear();
+ 
+     tosh_plan p;
+-    moe_info mi = read_moe_info(params.model.path.c_str(), params.lazy_mode);
+-    // without the MTP head the loader skips its blocks, experts included
+-    const auto & spec_types = params.speculative.types;
+-    const bool mtp = std::find(spec_types.begin(), spec_types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != spec_types.end();
+-    if (!mtp && mi.nextn_moe > 0) {
+-        mi.bank_mib -= mi.nextn_bank_mib;
+-        mi.n_moe    -= mi.nextn_moe;
+-        mi.nextn_bank_mib = 0;
+-        mi.nextn_moe      = 0;
+-    }
++    const bool mtp = params_want_mtp(params);
++    moe_info mi = read_moe_info(params.model.path.c_str(), params.lazy_mode, mtp);
+     // a model mixed execution cannot run is planned as under auto, even when it was asked for
+     if (mi.looped || !mi.gated) {
+         no_dmoe = true;
+         if (force == "dmoe") force.clear();
+     }
+     p.n_split = mi.n_split; p.model_mib = mi.total_mib; p.warm_floor_mib = mi.warm_floor_mib;
+     if (!mi.error.empty()) {
++        if (is_replan) return false;
+         p.state = TOSH_PLAN_UNSUPPORTED; p.mode = "none";
+         p.plan_mode = TOSH_PLAN_MODE_UNSUPPORTED; p.code = tosh_plan_mode_name(p.plan_mode);
+         p.primary_reason = "SPLIT_GGUF_METADATA_ERROR"; p.limiting_resource = "METADATA";
+         p.limits = { "SPLIT_GGUF_METADATA_ERROR", "NO_SAFE_FALLBACK" };
+         p.reason = mi.error;
+@@ -761,11 +831,11 @@
+         kvs = { GGML_TYPE_F16, GGML_TYPE_Q8_0 };
+     } else {
+         const ggml_type t = kv_env == "f16" ? GGML_TYPE_F16 : kv_env == "q8_0" ? GGML_TYPE_Q8_0 :
+                             kv_env == "turbo4" ? GGML_TYPE_TURBO4_0 : GGML_TYPE_COUNT;
+         if (t == GGML_TYPE_COUNT) {
+-            LOG_WRN("%s: unknown TOSH_AUTO_KV=%s, using auto\n", __func__, kv_env.c_str());
++            LOG_WRN("%s: unknown TOSH_AUTO_KV=%s, using auto\n", "tosh_plan_apply", kv_env.c_str());
+             kvs = { GGML_TYPE_F16, GGML_TYPE_Q8_0 };
+         } else {
+             kvs = { t };
+         }
+     }
+@@ -801,11 +871,11 @@
+         if (!full_gpu.back().ok) full_gpu.back() = f;
+     };
+     for (size_t k = 0; k < kvs.size(); ++k) probe_kv(k);
+     bool turbo_probed = false;
+     if (!read_vram(p.vram_free_mib, p.vram_total_mib)) {
+-        LOG_WRN("%s: no GPU memory reading, planning off\n", __func__);
++        LOG_WRN("%s: no GPU memory reading, planning off\n", "tosh_plan_apply");
+         return false;
+     }
+     // every weight the probe left in host memory besides the bank and what is read lazily
+     p.host_weights_mib = dm[0][0].ok ? std::max(mi.embd_mib, dm[0][0].host_model - mi.bank_mib - mi.lazy_mib) : mi.embd_mib;
+     p.host_lazy_mib = mi.lazy_mib;
+@@ -1268,31 +1338,64 @@
+         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_snapshot).count();
+         const bool changed = hi0.reclaimable_mib - hi1.reclaimable_mib > STALE_DROP_MIB ||
+                              hi1.pressure_level > hi0.pressure_level || (hi1.swap_growing && !hi0.swap_growing);
+         if (changed) {
+             LOG_WRN("%s: memory changed while planning (reclaimable %.1f -> %.1f GiB), planning again\n",
+-                    __func__, hi0.reclaimable_mib/1024, hi1.reclaimable_mib/1024);
++                    "tosh_plan_apply", hi0.reclaimable_mib/1024, hi1.reclaimable_mib/1024);
+             sel = decide(hi1);
+             p.warnings.push_back("REPLANNED_AFTER_MEMORY_CHANGE");
+         }
+         p.recheck_ms = ms;
++    }
++    if (is_replan) {
++        if (sel == nullptr) {
++            return false;
++        }
++        p.mtp_head_dropped = true;
++        p.mtp_head_arena   = dropped_arena;
++    } else if (params_want_mtp(params) && (sel == nullptr || p.mtp_head_dropped)) {
++        // Replan without MTP when dropping the head (or when NextN pushes the plan to UNSUPPORTED)
++        // so bank_mib, warm_floor_mib, NextN non-expert weights, and cparams.n_rs_seq stay clean.
++        common_params params_bare = params;
++        strip_mtp_params(params_bare);
++        const char * rs_now = getenv("TOSH_RS_STATE_TYPE");
++        const bool had_rs_after_outer = rs_now != nullptr;
++        const std::string rs_after_outer = had_rs_after_outer ? rs_now : "";
++        if (!had_rs_env) {
++            unsetenv("TOSH_RS_STATE_TYPE");
++        }
++        tosh_plan p_bare;
++        if (tosh_plan_apply_impl(params_bare, &p_bare, true, p.mtp_head_arena, had_rs_env)) {
++            params = std::move(params_bare);
++            if (out) *out = p_bare;
++            return true;
++        }
++        if (had_rs_after_outer) {
++            setenv("TOSH_RS_STATE_TYPE", rs_after_outer.c_str(), 1);
++        } else {
++            unsetenv("TOSH_RS_STATE_TYPE");
++        }
++        if (getenv("TOSH_AUTO_DRY_RUN") != nullptr &&
++            p_bare.state != TOSH_PLAN_UNSUPPORTED &&
++            !p_bare.mode.empty() &&
++            p_bare.mode != "none") {
++            if (out) *out = p_bare;
++            return false;
++        }
+     }
+     if (p.mtp_head_dropped) p.warnings.push_back("MTP_HEAD_DROPPED");
+     plan_emit(p);
+     if (out) *out = p;
+     if (getenv("TOSH_AUTO_DRY_RUN") != nullptr || sel == nullptr) {
+         return false;
+     }
+ 
+     // apply: the plan owns memory from here
+     if (p.mtp_head_dropped) {
+-        LOG_WRN("%s: %s, starting without it\n", __func__, p.mtp_head_arena ?
++        LOG_WRN("%s: %s, starting without it\n", "tosh_plan_apply", p.mtp_head_arena ?
+                 "the MTP head would take too much of the expert arena" : "the MTP head does not fit beside the model");
+-        auto & types = params.speculative.types;
+-        types.erase(std::remove(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP), types.end());
+-        if (types.empty()) types = { COMMON_SPECULATIVE_TYPE_NONE };
+-        params.speculative.draft.mparams = common_params_model();
++        strip_mtp_params(params);
+     }
+     params.fit_params = false;
+     params.n_gpu_layers = 999;
+     params.cache_type_k = p.kv;
+     params.cache_type_v = p.kv;
+@@ -1347,10 +1450,14 @@
+         }
+         setenv("GGML_SCHED_PREFETCH_EXPERTS", "1", 0);
+         setenv("GGML_CPU_NO_REPACK", "1", 0);
+     }
+     return true;
++}
++
++bool tosh_plan_apply(common_params & params, tosh_plan * out) {
++    return tosh_plan_apply_impl(params, out, false, false, getenv("TOSH_RS_STATE_TYPE") != nullptr);
+ }
+ 
+ void tosh_plan_report_load(const char * result, const char * detail) {
+     const char * f = getenv("TOSH_AUTO_PLAN_FILE");
+     if (!g_planned || f == nullptr) return;
