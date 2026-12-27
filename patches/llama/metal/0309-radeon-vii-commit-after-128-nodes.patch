@@ -1,0 +1,64 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
+index 737b755..5d24409 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -311,16 +311,17 @@ struct ggml_metal {
+     // capture state
+     int capture_compute;
+     bool capture_started;
+ 
+     id<MTLCaptureScope> capture_scope;
+ 
+     // command buffer state
+     int n_cb;           // number of extra threads used to submit the command buffers
++    int nodes_per_chunk; // target before advancing to the next fusion boundary
+ 
+     // first node of each extra command buffer, then the end of the graph
+     int cb_start[GGML_METAL_MAX_COMMAND_BUFFERS + 1];
+ 
+     // nodes the main thread encodes and nodes left to the extra command buffers, from cb_start
+     int n_nodes_0;
+     int n_nodes_1;
+ 
+@@ -1027,16 +1028,22 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev, bool prefetch) {
+         // discrete GPUs (AMD) corrupt their output with a concurrent encoder: the driver does
+         // not honour the memory barrier. GGML_METAL_CONCURRENCY_ENABLE forces it back on to test.
+         res->use_concurrency = props_dev->has_unified_memory
+             ? TOSH_ENV("GGML_METAL_CONCURRENCY_DISABLE") == nil
+             : TOSH_ENV("GGML_METAL_CONCURRENCY_ENABLE")  != nil;
+ 
+         res->adapt_n_main = !props_dev->has_unified_memory && TOSH_ENV("TOSH_N_MAIN_FIXED") == nil;
+ 
++        // On a single Radeon VII, shorter chunks let the GPU start work sooner during decode.
++        // Match the exact description: split devices have a suffix and keep the default.
++        const bool radeon_vii = !props_dev->has_unified_memory && props_dev->simd_width == 64 &&
++                                strcmp(props_dev->desc, "AMD Radeon VII") == 0;
++        res->nodes_per_chunk = radeon_vii ? 128 : 256;
++
+         {
+             const char * val = TOSH_ENV("GGML_METAL_GRAPH_DEBUG");
+             res->debug_graph = val ? atoi(val) : 0;
+         }
+ 
+         res->use_graph_optimize = true;
+ 
+         if (TOSH_ENV("GGML_METAL_GRAPH_OPTIMIZE_DISABLE") != NULL) {
+@@ -4233,17 +4240,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+         id<MTLCommandQueue> queue = ctx->queue;
+ 
+         const uint64_t cbp_tc = cbp != NULL ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+ 
+         // with one command buffer thread (the default), encode the graph in chunks and commit each chunk as soon as it
+         // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
+         // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
+         if (n_cb == 1 && ctx->abort_callback == NULL && !use_capture) {
+-            const int n_nodes_chunk = 256;
++            const int n_nodes_chunk = ctx->nodes_per_chunk;
+ 
+             for (int i0 = 0; i0 < gf->n_nodes; ) {
+                 // a fusion cannot span two command buffers, so a chunk ends at the end of a fusable group
+                 int i1 = i0;
+                 while (i1 < MIN(i0 + n_nodes_chunk, gf->n_nodes)) {
+                     i1 += ggml_metal_fusion_max(gf, i1);
+                 }
+                 i1 = MIN(i1, gf->n_nodes);
