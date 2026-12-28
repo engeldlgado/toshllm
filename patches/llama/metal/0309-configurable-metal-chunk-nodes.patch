@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index 737b755..5d24409 100644
+index 737b755..0ccfde6 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -311,16 +311,17 @@ struct ggml_metal {
@@ -20,7 +20,44 @@ index 737b755..5d24409 100644
      int n_nodes_0;
      int n_nodes_1;
  
-@@ -1027,16 +1028,22 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev, bool prefetch) {
+@@ -957,16 +958,36 @@ static void ggml_metal_peer_wait_add(ggml_metal_t ctx, id<MTLSharedEvent> ev, ui
+         id<MTLCommandBuffer> cmd_buf = [ctx->queue commandBuffer];
+         ggml_metal_encode_pending_waits(ctx, cmd_buf);
+         if (tosh_mgpu_trace()) atomic_fetch_add(&g_tr_waits, 1);
+         [cmd_buf encodeWaitForEvent:ev value:val];
+         ggml_metal_cmd_buf_submit(ctx, cmd_buf);
+     }
+ }
+ 
++// Process-wide opt-in for the chunked Metal path. These are graph nodes, not tokens.
++// Match complete strings so malformed values cannot stall or overflow the chunk loop.
++static int tosh_metal_chunk_nodes(const char * value) {
++    if (value == NULL || strcmp(value, "256") == 0) {
++        return 256;
++    }
++    if (strcmp(value, "64") == 0) {
++        return 64;
++    }
++    if (strcmp(value, "128") == 0) {
++        return 128;
++    }
++    if (strcmp(value, "512") == 0) {
++        return 512;
++    }
++
++    GGML_LOG_WARN("%s: invalid TOSH_METAL_CHUNK_NODES (expected 64, 128, 256 or 512); using 256\n", __func__);
++    return 256;
++}
++
+ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev, bool prefetch) {
+     GGML_LOG_INFO("%s: allocating\n", __func__);
+ 
+     @autoreleasepool {
+ #if TARGET_OS_OSX && !GGML_METAL_NDEBUG
+         // Show all the Metal device instances in the system
+         NSArray * devices = MTLCopyAllDevices();
+         for (id<MTLDevice> device in devices) {
+@@ -1027,16 +1048,19 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev, bool prefetch) {
          // discrete GPUs (AMD) corrupt their output with a concurrent encoder: the driver does
          // not honour the memory barrier. GGML_METAL_CONCURRENCY_ENABLE forces it back on to test.
          res->use_concurrency = props_dev->has_unified_memory
@@ -29,11 +66,8 @@ index 737b755..5d24409 100644
  
          res->adapt_n_main = !props_dev->has_unified_memory && TOSH_ENV("TOSH_N_MAIN_FIXED") == nil;
  
-+        // On a single Radeon VII, shorter chunks let the GPU start work sooner during decode.
-+        // Match the exact description: split devices have a suffix and keep the default.
-+        const bool radeon_vii = !props_dev->has_unified_memory && props_dev->simd_width == 64 &&
-+                                strcmp(props_dev->desc, "AMD Radeon VII") == 0;
-+        res->nodes_per_chunk = radeon_vii ? 128 : 256;
++        res->nodes_per_chunk = tosh_metal_chunk_nodes(TOSH_ENV("TOSH_METAL_CHUNK_NODES"));
++        GGML_LOG_INFO("%s: %s command chunk target = %d nodes\n", __func__, res->name, res->nodes_per_chunk);
 +
          {
              const char * val = TOSH_ENV("GGML_METAL_GRAPH_DEBUG");
@@ -43,7 +77,7 @@ index 737b755..5d24409 100644
          res->use_graph_optimize = true;
  
          if (TOSH_ENV("GGML_METAL_GRAPH_OPTIMIZE_DISABLE") != NULL) {
-@@ -4233,17 +4240,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -4233,17 +4257,17 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
          id<MTLCommandQueue> queue = ctx->queue;
  
          const uint64_t cbp_tc = cbp != NULL ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
