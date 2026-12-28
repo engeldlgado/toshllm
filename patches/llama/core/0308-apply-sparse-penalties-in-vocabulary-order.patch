@@ -1,0 +1,140 @@
+diff --git a/src/llama-sampler.cpp b/src/llama-sampler.cpp
+index d8cd441..f91b0b8 100644
+--- a/src/llama-sampler.cpp
++++ b/src/llama-sampler.cpp
+@@ -2922,36 +2922,54 @@ static void llama_sampler_penalties_accept(struct llama_sampler * smpl, llama_to
+ 
+ static void llama_sampler_penalties_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
+     auto * ctx = (llama_sampler_penalties *) smpl->ctx;
+ 
+     if (ctx->is_disabled()) {
+         return;
+     }
+ 
+-    // Apply frequency and presence penalties to the cur_p
+-    for (size_t i = 0; i < cur_p->size; ++i) {
+-        const auto token_iter = ctx->token_count.find(cur_p->data[i].id);
+-        if (token_iter == ctx->token_count.end()) {
+-            continue;
+-        }
+-
+-        const int count = token_iter->second;
+-
++    const auto apply = [&](size_t i, int count) {
+         assert(count > 0 && count <= ctx->penalty_last_n);
+ 
+         // The academic publication that described this technique actually just only divided, but that would cause tokens with negative logits to become more likely, which is obviously wrong.
+         // This is common fix for this problem, which is to multiply by the penalty instead of dividing.
+         if (cur_p->data[i].logit <= 0) {
+             cur_p->data[i].logit *= ctx->penalty_repeat;
+         } else {
+             cur_p->data[i].logit /= ctx->penalty_repeat;
+         }
+ 
+         cur_p->data[i].logit -= float(count) * ctx->penalty_freq + float(count > 0) * ctx->penalty_present;
++    };
++
++    // For dense candidate arrays in vocab order, the recent token ids are indices.
++    // Check every id before modifying logits: reordered or duplicate ids must fall back.
++    bool dense = cur_p->size == (size_t) ctx->n_vocab && ctx->token_count.size() < cur_p->size / 4;
++    if (dense) {
++        for (size_t i = 0; i < cur_p->size; ++i) {
++            if (cur_p->data[i].id != (llama_token) i) {
++                dense = false;
++                break;
++            }
++        }
++    }
++    if (dense) {
++        for (const auto & entry : ctx->token_count) {
++            if ((size_t) entry.first < cur_p->size) {
++                apply((size_t) entry.first, entry.second);
++            }
++        }
++    } else {
++        for (size_t i = 0; i < cur_p->size; ++i) {
++            const auto it = ctx->token_count.find(cur_p->data[i].id);
++            if (it != ctx->token_count.end()) {
++                apply(i, it->second);
++            }
++        }
+     }
+ 
+     cur_p->sorted = false;
+ }
+ 
+ static void llama_sampler_penalties_reset(struct llama_sampler * smpl) {
+     auto * ctx = (llama_sampler_penalties *) smpl->ctx;
+     ctx->prev.clear();
+diff --git a/tests/test-sampling.cpp b/tests/test-sampling.cpp
+index 353a5a1..b97388b 100644
+--- a/tests/test-sampling.cpp
++++ b/tests/test-sampling.cpp
+@@ -183,16 +183,49 @@ static void test_penalties(
+     DUMP(&tester.cur_p);
+     tester.apply(sampler);
+     tester.apply(llama_sampler_init_dist(0));
+     DUMP(&tester.cur_p);
+ 
+     tester.check();
+ }
+ 
++// Penalties must be applied by id, including after filtering or reordering.
++static void test_penalty_candidate_layouts() {
++    constexpr int n_vocab = 32;
++    auto * sampler = llama_sampler_init_penalties(n_vocab, 4, 2.0f, 0.25f, 0.5f);
++    for (llama_token id : { 5, 0, 3, 3, 31 }) {
++        llama_sampler_accept(sampler, id); // 5 has fallen out of the window
++    }
++
++    std::vector<llama_token_data> vocab;
++    for (llama_token id = 0; id < n_vocab; ++id) {
++        vocab.push_back({ id, id == 3 ? -2.0f : 4.0f, 0.0f });
++    }
++
++    auto check = [&](std::vector<llama_token_data> data) {
++        llama_token_data_array candidates = { data.data(), data.size(), -1, true };
++        llama_sampler_apply(sampler, &candidates);
++        GGML_ASSERT(!candidates.sorted);
++        for (const auto & item : data) {
++            // id 3 occurred twice; ids 0 and 31 occurred once each.
++            const float expected = item.id == 3 ? -5.0f : (item.id == 0 || item.id == 31 ? 1.25f : 4.0f);
++            GGML_ASSERT(item.logit == expected);
++        }
++    };
++
++    check(vocab);
++    std::swap(vocab[30], vocab[31]); // late mismatch, no partial updates
++    check(vocab);
++    vocab[31] = vocab[3];            // duplicate ids must both receive the penalty
++    check(vocab);
++    check({ vocab[3], vocab[5], vocab[0] });
++    llama_sampler_free(sampler);
++}
++
+ static void test_dry(
+     const std::vector<float> & probs, const std::vector<llama_token> & last_tokens,
+     const std::vector<float> & expected_probs, float dry_multiplier, float dry_base,
+     int dry_allowed_length, int dry_penalty_last_n,
+     const std::vector<std::vector<llama_token>> & seq_breakers
+ ) {
+     GGML_ASSERT(probs.size() == expected_probs.size());
+ 
+@@ -334,16 +367,17 @@ static void test_perf() {
+     BENCH(llama_sampler_init_typical(0.5f, 1),                data, 32);
+     BENCH(llama_sampler_init_xtc    (1.0f, 0.1f, 1, 1),       data, 32);
+ }
+ 
+ int main(void) {
+     ggml_time_init();
+ 
+     test_dist_singleton_rng();
++    test_penalty_candidate_layouts();
+ 
+     test_temp({0.1f, 0.2f, 0.3f, 0.4f}, {0.1f, 0.2f, 0.3f, 0.4f}, 1.0f);
+     test_temp({0.1f, 0.2f, 0.3f, 0.4f}, {0.0f, 0.0f, 0.0f, 1.0f}, 0.0f);
+ 
+     test_temp_ext({0.1f, 0.2f, 0.3f, 0.4f}, {0.1f, 0.2f, 0.3f, 0.4f}, 1.0f, 0.0f, 1.0f);
+     test_temp_ext({0.1f, 0.2f, 0.3f, 0.4f}, {0.0f, 0.0f, 0.0f, 1.0f}, 0.0f, 0.0f, 1.0f);
+ 
+     test_top_k({0.1f, 0.2f, 0.3f, 0.4f}, {1.0f}, 1);
