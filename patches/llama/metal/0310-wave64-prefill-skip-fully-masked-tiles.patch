@@ -1,0 +1,58 @@
+diff --git a/ggml/src/ggml-metal/kernels/fa_w64.metal b/ggml/src/ggml-metal/kernels/fa_w64.metal
+index c969b89..2be6a61 100644
+--- a/ggml/src/ggml-metal/kernels/fa_w64.metal
++++ b/ggml/src/ggml-metal/kernels/fa_w64.metal
+@@ -85,16 +85,22 @@ kernel void kernel_flash_attn_ext_pf_amd_w64(
+     for (short rr = 0; rr < NQR; ++rr) {
+         m[rr]    = -FLT_MAX/2;
+         srun[rr] = 0.0f;
+         for (short dd = 0; dd < NDC; ++dd) {
+             acc[rr][dd] = 0.0f;
+         }
+     }
+ 
++    // Compare against the original mask test, not KV positions: the cache may be reordered.
++    // Each of the four wave64 groups publishes one vote for this tile. The decision
++    // must be identical across the entire threadgroup before skipping a barrier.
++    constexpr bool skip_empty_tile = DK == 256 && DV == 256 && LG == 16 && BQ == 32 && BK == 64 && NT == 256;
++    threadgroup ushort tile_vote[4];
++
+     for (int j0 = 0; j0 < args.ne11; j0 += BK) {
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+         // mask and K read together so their loads overlap
+         half  mv[NQR][NKC];
+         float any = 1.0f;
+         if (args.has_mask) {
+             any = 0.0f;
+@@ -103,16 +109,30 @@ kernel void kernel_flash_attn_ext_pf_amd_w64(
+                     const short col = kg + LG*cc;
+                     const half x = j0 + col < args.ne11 ? pmr[rr][j0 + col] : (half) -MAXHALF;
+                     mv[rr][cc] = x;
+                     any = max(any, (float) x > -1e30f ? 1.0f : 0.0f);
+                 }
+             }
+         }
+ 
++        if (skip_empty_tile && args.has_mask) {
++            float active = any;
++            for (ushort o = 1; o < 64; o <<= 1) {
++                active = max(active, simd_shuffle_xor(active, o));
++            }
++            if ((tiitg & 63) == 0) {
++                tile_vote[tiitg >> 6] = active > 0.0f;
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if ((tile_vote[0] | tile_vote[1] | tile_vote[2] | tile_vote[3]) == 0) {
++                continue;
++            }
++        }
++
+         for (short c = tiitg; c < BK*DK4; c += NT) {
+             const short jj = c / DK4;
+             const short ch = c % DK4;
+             float4 tv = 0.0f;
+             if (j0 + jj < args.ne11) {
+                 device const k_t * kb = (device const k_t *) (kp + (uint64_t)(j0 + jj)*args.nb11);
+                 deq_k(kb + ch/NKK, ch%NKK, tv);
+             }
