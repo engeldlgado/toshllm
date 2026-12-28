@@ -1,12 +1,503 @@
+diff --git a/common/chat.h b/common/chat.h
+--- a/common/chat.h
++++ b/common/chat.h
+@@ -8,16 +8,18 @@
+ #include "jinja/runtime.h"
+ #include "jinja/caps.h"
+ 
+ #include "json.h"
+ 
+ #include <chrono>
+ #include <functional>
+ #include <map>
++#include <optional>
++#include <set>
+ #include <string>
+ #include <vector>
+ 
+ using chat_template_caps = jinja::caps;
+ 
+ struct common_chat_templates;
+ 
+ namespace autoparser {
+@@ -60,16 +62,22 @@
+ struct common_chat_template {
+     jinja::program prog;
+     std::string bos_tok;
+     std::string eos_tok;
+     std::string src;
+     chat_template_caps caps;
+     // Dedicated handler picked once from the source, null when the differential autoparser is used
+     common_chat_params_init_fn params_init = nullptr;
++    // Cached once at construction for qwen3_coder templates ("<think></think>" suffix when thinking is off)
++    bool                  qwen3_coder_compact_think     = false;
++    bool                  qwen3_coder_strict_effort     = false;
++    bool                  qwen3_coder_supports_off      = false;
++    bool                  qwen3_coder_rejects_off_when_on = false;
++    std::set<std::string> qwen3_coder_thinking_off_conflicts;
+ 
+     // Differential analysis, run once here when there is no dedicated handler. Null when there
+     // is one, or when the analysis failed, in which case analysis_error says why.
+     std::unique_ptr<autoparser::autoparser> analysis;
+     std::string analysis_error;
+ 
+     common_chat_template(const std::string & src, const std::string & bos_token, const std::string & eos_token);
+ 
+@@ -506,19 +514,58 @@
+ // DEPRECATED: only used in tests
+ common_json common_chat_msgs_to_json_oaicompat(const std::vector<common_chat_msg> & msgs, bool concat_typed_text = false);
+ 
+ common_json common_chat_tools_to_json_oaicompat(const std::vector<common_chat_tool> & tools);
+ 
+ // The parameters schema of a function tool. A tool without parameters, or with an empty {}, takes zero arguments.
+ common_json common_chat_tool_parameters(const common_json & function);
+ 
+-// get template caps, useful for reporting to server /props endpoint
++// get template caps for server /props (prefers template_tool_use when available; may differ from
++// no-tools requests when template_default and template_tool_use declare different caps).
++// Note: for compact-think qwen3_coder templates, reasoning_effort_rejected is the residual list
++// for thinking-enabled requests (enable_thinking=true); with enable_thinking=false, "minimal"
++// maps to "off"/"none" (or disables thinking on OpenAI top-level), and per-level thinking-off
++// conflicts are rejected with std::invalid_argument (HTTP 400).
+ common_json common_chat_templates_get_caps(const common_chat_templates * chat_templates);
++// get template caps matching apply_jinja() template selection for a specific request.
++common_json common_chat_templates_get_caps(const common_chat_templates * chat_templates, bool has_tools);
+ 
++enum class common_chat_reasoning_effort_status {
++    not_applicable,      // no template-specific decision (caller may apply generic fallback); `effort` is empty
++    unchanged_supported, // canonical level (or verified "off") already supported as-is; `effort` is canonical level
++    mapped,              // rewritten to `effort`
++    unsupported,         // strict compact-think template cannot accept/map this value; `effort` is lowercased input
++    conflict,            // conflicts with enable_thinking (false for non-off levels, true for "off"); `effort` is target level
++};
++
++struct common_chat_reasoning_effort_result {
++    common_chat_reasoning_effort_status status = common_chat_reasoning_effort_status::not_applicable;
++    std::string                         effort;
++};
++
++// Map OpenAI/client reasoning_effort values handled by the selected template's parser.
++// `enable_thinking` is std::nullopt when explicitly null/unset (matching Jinja `none`).
++// For compact-think templates where the construction-time sentinel probe confirms strict
++// reasoning_effort validation (qwen3_coder_strict_effort == true):
++//   - "none"/"disabled"/"false" return status::not_applicable (top-level API disables thinking;
++//     direct kwargs reject them with std::invalid_argument / HTTP 400).
++//   - "off" (and thinking-off "minimal") when the template lacks "off"/"none" return status::not_applicable
++//     so OpenAI top-level disable aliases stay consistent (direct kwargs reject with HTTP 400).
++//   - "off" with enable_thinking=true returns status::conflict with effort="off" when the template rejects it
++//     (top-level API overrides enable_thinking=false; direct kwargs reject with HTTP 400).
++//   - unknown non-empty values return status::unsupported (HTTP 400).
++// Permissive compact-think templates (qwen3_coder_strict_effort == false) leave aliases and "off" to
++// generic/template handling, while still flagging any differentially probed thinking-off conflicts.
++common_chat_reasoning_effort_result common_chat_templates_map_reasoning_effort(
++    const common_chat_templates * chat_templates,
++    const std::string &           raw_effort,
++    bool                          has_tools,
++    std::optional<bool>           enable_thinking);
++
+ common_chat_prompt common_chat_template_direct_apply(
+     const common_chat_template & tmpl,
+     const autoparser::generation_params & inputs);
+ 
+ std::string common_chat_template_generation_prompt(
+     const common_chat_template &          tmpl,
+     const autoparser::generation_params & inputs);
+ 
+diff --git a/common/chat.cpp b/common/chat.cpp
+--- a/common/chat.cpp
++++ b/common/chat.cpp
+@@ -1664,16 +1664,33 @@
+     this->bos_tok = bos_token;
+     this->eos_tok = eos_token;
+ 
+     this->caps = jinja::caps_get(prog);
+     // LOG_INF("%s: caps:\n%s\n", __func__, this->caps.to_string().c_str());
+ 
+     this->params_init = common_chat_template_detect_params_init(this->src);
+     if (this->params_init) {
++        if (this->params_init == common_chat_params_init_qwen3_coder) {
++            this->qwen3_coder_compact_think = common_chat_qwen3_coder_is_compact_think(*this);
++            if (this->qwen3_coder_compact_think && !this->caps.reasoning_effort_levels.empty()) {
++                this->qwen3_coder_strict_effort = common_chat_qwen3_coder_is_strict_effort(*this);
++                if (this->qwen3_coder_strict_effort) {
++                    this->qwen3_coder_supports_off = common_chat_qwen3_coder_supports_off(*this);
++                    const bool has_off_level =
++                        std::find(this->caps.reasoning_effort_levels.begin(),
++                                  this->caps.reasoning_effort_levels.end(), "off") !=
++                        this->caps.reasoning_effort_levels.end();
++                    if (this->qwen3_coder_supports_off || has_off_level) {
++                        this->qwen3_coder_rejects_off_when_on = common_chat_qwen3_coder_rejects_off_when_on(*this);
++                    }
++                }
++                this->qwen3_coder_thinking_off_conflicts = common_chat_qwen3_coder_thinking_off_conflicts(*this);
++            }
++        }
+         return;
+     }
+ 
+     // The analysis depends only on the template, so run it once here instead of on every apply.
+     // A failure is kept for apply to report, so a bad template still loads like it did before.
+     try {
+         analysis = std::make_unique<autoparser::autoparser>();
+         analysis->analyze_template(*this);
+@@ -2196,19 +2213,55 @@
+     input.append(chunk);
+     auto msg = common_chat_parse(input, false, parser_params);
+     if (!msg.empty()) {
+         result = std::move(msg);
+     }
+     return result;
+ }
+ 
+-common_json common_chat_templates_get_caps(const common_chat_templates * chat_templates) {
+-    GGML_ASSERT(chat_templates != nullptr);
+-    GGML_ASSERT(chat_templates->template_default != nullptr);
+-    // take the more expressive template when available
+-    const auto & caps = chat_templates->template_tool_use != nullptr ? chat_templates->template_tool_use->caps
+-                                                                      : chat_templates->template_default->caps;
++static common_json common_chat_template_get_caps(const common_chat_template & tmpl) {
++    const auto & caps = tmpl.caps;
+     common_json result = caps.to_map();
+     result["reasoning_effort_levels"] = caps.reasoning_effort_levels;
+-    result["reasoning_effort_rejected"] = caps.reasoning_effort_rejected;
++    if (tmpl.params_init == common_chat_params_init_qwen3_coder && tmpl.qwen3_coder_compact_think &&
++        tmpl.qwen3_coder_strict_effort && !caps.reasoning_effort_rejected.empty()) {
++        // Residual rejected values for thinking-enabled requests after parser-side alias mapping (single source: tmpl.caps).
++        result["reasoning_effort_rejected"] = common_chat_qwen3_coder_rejected_reasoning_efforts(tmpl);
++    } else {
++        result["reasoning_effort_rejected"] = caps.reasoning_effort_rejected;
++    }
+     return result;
+ }
++
++common_json common_chat_templates_get_caps(const common_chat_templates * chat_templates) {
++    GGML_ASSERT(chat_templates != nullptr);
++    GGML_ASSERT(chat_templates->template_default != nullptr);
++    // take the more expressive template when available (for /props)
++    const auto & tmpl = chat_templates->template_tool_use != nullptr ? *chat_templates->template_tool_use
++                                                                     : *chat_templates->template_default;
++    return common_chat_template_get_caps(tmpl);
++}
++
++common_json common_chat_templates_get_caps(const common_chat_templates * chat_templates, bool has_tools) {
++    GGML_ASSERT(chat_templates != nullptr);
++    GGML_ASSERT(chat_templates->template_default != nullptr);
++    // Match common_chat_templates_apply_jinja() template selection.
++    const auto & tmpl = has_tools && chat_templates->template_tool_use != nullptr ? *chat_templates->template_tool_use
++                                                                                  : *chat_templates->template_default;
++    return common_chat_template_get_caps(tmpl);
++}
++
++common_chat_reasoning_effort_result common_chat_templates_map_reasoning_effort(
++    const common_chat_templates * chat_templates,
++    const std::string &           raw_effort,
++    bool                          has_tools,
++    std::optional<bool>           enable_thinking) {
++    GGML_ASSERT(chat_templates != nullptr);
++    GGML_ASSERT(chat_templates->template_default != nullptr);
++    // Match common_chat_templates_apply_jinja() template selection.
++    const auto & tmpl = has_tools && chat_templates->template_tool_use != nullptr ? *chat_templates->template_tool_use
++                                                                                  : *chat_templates->template_default;
++    if (tmpl.params_init == common_chat_params_init_qwen3_coder) {
++        return common_chat_qwen3_coder_map_reasoning_effort(tmpl, raw_effort, enable_thinking);
++    }
++    return {};
++}
+diff --git a/common/parsers/parsers.h b/common/parsers/parsers.h
+--- a/common/parsers/parsers.h
++++ b/common/parsers/parsers.h
+@@ -86,10 +86,21 @@
+ 
+ common_chat_params common_chat_params_init_muse_glimmer(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
+ 
+ common_chat_params common_chat_params_init_muse_spark(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
+ 
+ common_chat_params common_chat_params_init_olala(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
+ 
+ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
++bool common_chat_qwen3_coder_is_compact_think(const common_chat_template & tmpl);
++bool common_chat_qwen3_coder_is_strict_effort(const common_chat_template & tmpl);
++bool common_chat_qwen3_coder_supports_off(const common_chat_template & tmpl);
++bool common_chat_qwen3_coder_rejects_off_when_on(const common_chat_template & tmpl);
++std::set<std::string> common_chat_qwen3_coder_thinking_off_conflicts(const common_chat_template & tmpl);
++common_chat_reasoning_effort_result common_chat_qwen3_coder_map_reasoning_effort(
++    const common_chat_template & tmpl,
++    const std::string &          raw_effort,
++    std::optional<bool>          enable_thinking);
++// Returns residual rejected efforts from tmpl.caps for thinking-enabled requests (enable_thinking=true).
++std::vector<std::string> common_chat_qwen3_coder_rejected_reasoning_efforts(const common_chat_template & tmpl);
+ 
+ common_chat_params common_chat_params_init_translate_gemma(const common_chat_template & tmpl, const autoparser::generation_params & inputs);
 diff --git a/common/parsers/qwen3-coder.cpp b/common/parsers/qwen3-coder.cpp
-index 28f04b91..5408e258 100644
 --- a/common/parsers/qwen3-coder.cpp
 +++ b/common/parsers/qwen3-coder.cpp
-@@ -1,20 +1,19 @@
+@@ -1,45 +1,346 @@
  #include "parsers.h"
++#include "log.h"
  
 +#include <algorithm>
-+#include <cctype>
++#include <optional>
++#include <set>
++#include <stdexcept>
++
++static std::string qwen3_coder_ascii_tolower(const std::string & s) {
++    std::string out = s;
++    for (char & c : out) {
++        if (c >= 'A' && c <= 'Z') {
++            c = static_cast<char>(c - 'A' + 'a');
++        }
++    }
++    return out;
++}
++
++static bool qwen3_coder_looks_unrelated_probe_error(const std::string & msg) {
++    const std::string lower = qwen3_coder_ascii_tolower(msg);
++    return lower.find("missing") != std::string::npos ||
++           lower.find("undefined") != std::string::npos ||
++           lower.find("tool") != std::string::npos;
++}
++
++// Compact reasoning: "<think>" + reasoning + "</think>" + content with no separators (Qwen4), unlike the
++// "<think>\n...\n</think>\n\n" of Qwen3.5. The template shows it when thinking is turned off.
++bool common_chat_qwen3_coder_is_compact_think(const common_chat_template & tmpl) {
++    if (tmpl.source().find("<think>") == std::string::npos) {
++        return false;
++    }
++    autoparser::generation_params probe;
++    probe.messages              = json::array({ { { "role", "user" }, { "content", "x" } } });
++    probe.add_generation_prompt = true;
++    probe.enable_thinking       = false;
++    try {
++        return string_ends_with(common_chat_template_generation_prompt(tmpl, probe), "<think></think>");
++    } catch (const std::exception & e) {
++        // a template that cannot render without thinking keeps the default layout
++        LOG_DBG("%s: failed to probe compact-think template: %s\n", __func__, e.what());
++        return false;
++    }
++}
++
++bool common_chat_qwen3_coder_is_strict_effort(const common_chat_template & tmpl) {
++    if (tmpl.caps.reasoning_effort_levels.empty()) {
++        return false;
++    }
++    autoparser::generation_params probe;
++    probe.messages              = json::array({ { { "role", "user" }, { "content", "x" } } });
++    probe.add_generation_prompt = true;
++    probe.enable_thinking       = true;
++    // Differential check: confirm baseline enable_thinking=true renders cleanly without reasoning_effort.
++    try {
++        (void) common_chat_template_generation_prompt(tmpl, probe);
++    } catch (const std::exception &) {
++        return false;
++    }
++    probe.extra_context = json{ { "reasoning_effort", "__tosh_invalid_effort__" } };
++    try {
++        (void) common_chat_template_generation_prompt(tmpl, probe);
++        return false;
++    } catch (const std::exception & e) {
++        LOG_DBG("%s: template rejected sentinel reasoning_effort: %s\n", __func__, e.what());
++        return !qwen3_coder_looks_unrelated_probe_error(e.what());
++    }
++}
++
++bool common_chat_qwen3_coder_supports_off(const common_chat_template & tmpl) {
++    if (tmpl.caps.reasoning_effort_levels.empty()) {
++        return false;
++    }
++    autoparser::generation_params probe;
++    probe.messages              = json::array({ { { "role", "user" }, { "content", "x" } } });
++    probe.add_generation_prompt = true;
++    probe.enable_thinking       = false;
++    probe.extra_context         = json{ { "reasoning_effort", "off" } };
++    try {
++        (void) common_chat_template_generation_prompt(tmpl, probe);
++        return true;
++    } catch (const std::exception & e) {
++        LOG_DBG("%s: template rejected reasoning_effort=off probe: %s\n", __func__, e.what());
++        return false;
++    }
++}
++
++bool common_chat_qwen3_coder_rejects_off_when_on(const common_chat_template & tmpl) {
++    if (tmpl.caps.reasoning_effort_levels.empty()) {
++        return false;
++    }
++    autoparser::generation_params probe;
++    probe.messages              = json::array({ { { "role", "user" }, { "content", "x" } } });
++    probe.add_generation_prompt = true;
++    probe.enable_thinking       = true;
++    probe.extra_context         = json{ { "reasoning_effort", "off" } };
++    try {
++        (void) common_chat_template_generation_prompt(tmpl, probe);
++        return false;
++    } catch (const std::exception & e) {
++        LOG_DBG("%s: template rejected reasoning_effort=off with enable_thinking=true: %s\n", __func__, e.what());
++        return !qwen3_coder_looks_unrelated_probe_error(e.what());
++    }
++}
++
++std::set<std::string> common_chat_qwen3_coder_thinking_off_conflicts(const common_chat_template & tmpl) {
++    std::set<std::string> conflicts;
++    if (tmpl.caps.reasoning_effort_levels.empty()) {
++        return conflicts;
++    }
++    for (const auto & level : tmpl.caps.reasoning_effort_levels) {
++        if (level == "off" || level == "none") {
++            continue;
++        }
++        autoparser::generation_params probe;
++        probe.messages              = json::array({ { { "role", "user" }, { "content", "x" } } });
++        probe.add_generation_prompt = true;
++        probe.extra_context         = json{ { "reasoning_effort", level } };
++        // Differential check: confirm the level renders with enable_thinking=true before probing false.
++        probe.enable_thinking = true;
++        try {
++            (void) common_chat_template_generation_prompt(tmpl, probe);
++        } catch (const std::exception &) {
++            continue;
++        }
++        probe.enable_thinking = false;
++        try {
++            (void) common_chat_template_generation_prompt(tmpl, probe);
++        } catch (const std::exception & e) {
++            LOG_DBG("%s: template rejected reasoning_effort=%s with enable_thinking=false: %s\n",
++                    __func__, level.c_str(), e.what());
++            if (!qwen3_coder_looks_unrelated_probe_error(e.what())) {
++                conflicts.insert(level);
++            }
++        }
++    }
++    return conflicts;
++}
++
++// Qwen4-style compact-think templates raise on reasoning_effort values outside their declared set (e.g. xhigh, high, low, off).
++// Normalize ASCII case for supported values (and verified "off" on strict templates), flag per-level
++// enable_thinking=false conflicts (and enable_thinking=true + "off" conflicts) differentially probed at
++// construction, and for strict templates (qwen3_coder_strict_effort == true):
++//   - "minimal" -> "off"/"none" when enable_thinking is explicitly false (else not_applicable for top-level
++//     disable fallback; direct kwargs reject with std::invalid_argument), or "low" when thinking is on/unset
++//   - "medium"  -> "low"
++//   - "max" / "maximum" -> "max" -> "xhigh" -> "high" (only when present in levels)
++//   - "none" / "disabled" / "false" (and unsupported "off") -> not_applicable (top-level API disables thinking;
++//     direct kwargs reject with std::invalid_argument)
++//   - any other unknown non-empty value -> unsupported (std::invalid_argument / HTTP 400 on both entry points)
++static common_chat_reasoning_effort_result qwen3_coder_map_reasoning_effort(const chat_template_caps &    caps,
++                                                                            bool                          strict_effort,
++                                                                            bool                          supports_off,
++                                                                            bool                          rejects_off_when_on,
++                                                                            const std::set<std::string> & thinking_off_conflicts,
++                                                                            const std::string &           raw,
++                                                                            std::optional<bool>           enable_thinking) {
++    const auto & levels      = caps.reasoning_effort_levels;
++    const auto & rejected    = caps.reasoning_effort_rejected;
++    const std::string effort = qwen3_coder_ascii_tolower(raw);
++    auto has = [](const std::vector<std::string> & list, const std::string & v) {
++        return std::find(list.begin(), list.end(), v) != list.end();
++    };
++    if (effort.empty()) {
++        return {};
++    }
++    const bool thinking_disabled = enable_thinking.has_value() && !*enable_thinking;
++    const bool thinking_enabled  = enable_thinking.has_value() && *enable_thinking;
++    const bool can_use_off =
++        strict_effort && !levels.empty() && supports_off && !has(rejected, "off");
++    // Check "off" before has(levels, effort) so native "off" still honors rejects_off_when_on.
++    if (effort == "off") {
++        if (can_use_off) {
++            if (thinking_enabled && rejects_off_when_on) {
++                return { common_chat_reasoning_effort_status::conflict, effort };
++            }
++            if (effort != raw) {
++                return { common_chat_reasoning_effort_status::mapped, effort };
++            }
++            return { common_chat_reasoning_effort_status::unchanged_supported, effort };
++        }
++        return {};
++    }
++    if (has(levels, effort)) {
++        if (thinking_disabled && thinking_off_conflicts.count(effort) > 0) {
++            return { common_chat_reasoning_effort_status::conflict, effort };
++        }
++        if (effort != raw && strict_effort) {
++            return { common_chat_reasoning_effort_status::mapped, effort };
++        }
++        return { common_chat_reasoning_effort_status::unchanged_supported, effort };
++    }
++    if (effort == "none" || effort == "disabled" || effort == "false") {
++        return {};
++    }
++    if (strict_effort && !levels.empty()) {
++        const bool is_alias_or_rejected =
++            has(rejected, effort) ||
++            effort == "minimal" || effort == "medium" || effort == "max" || effort == "maximum";
++        if (is_alias_or_rejected) {
++            std::string mapped;
++            if (effort == "minimal") {
++                if (thinking_disabled) {
++                    if (can_use_off) {
++                        mapped = "off";
++                    } else if (has(levels, "none")) {
++                        mapped = "none";
++                    } else {
++                        return {};
++                    }
++                } else {
++                    mapped = "low";
++                }
++            } else if (effort == "medium") {
++                mapped = "low";
++            } else if (effort == "max" || effort == "maximum") {
++                for (const char * candidate : { "max", "xhigh", "high" }) {
++                    if (has(levels, candidate)) {
++                        mapped = candidate;
++                        break;
++                    }
++                }
++            }
++            const bool valid_target =
++                !mapped.empty() &&
++                ((has(levels, mapped) && !has(rejected, mapped)) ||
++                 (mapped == "off" && thinking_disabled && can_use_off));
++            if (valid_target) {
++                if (thinking_disabled && thinking_off_conflicts.count(mapped) > 0) {
++                    return { common_chat_reasoning_effort_status::conflict, mapped };
++                }
++                return { common_chat_reasoning_effort_status::mapped, mapped };
++            }
++        }
++        return { common_chat_reasoning_effort_status::unsupported, effort };
++    }
++    return {};
++}
++
++common_chat_reasoning_effort_result common_chat_qwen3_coder_map_reasoning_effort(const common_chat_template & tmpl,
++                                                                                 const std::string &          raw_effort,
++                                                                                 std::optional<bool>          enable_thinking) {
++    if (!tmpl.qwen3_coder_compact_think) {
++        return {};
++    }
++    return qwen3_coder_map_reasoning_effort(
++        tmpl.caps, tmpl.qwen3_coder_strict_effort, tmpl.qwen3_coder_supports_off,
++        tmpl.qwen3_coder_rejects_off_when_on, tmpl.qwen3_coder_thinking_off_conflicts, raw_effort, enable_thinking);
++}
++
++std::vector<std::string> common_chat_qwen3_coder_rejected_reasoning_efforts(const common_chat_template & tmpl) {
++    const auto & caps = tmpl.caps;
++    if (caps.reasoning_effort_rejected.empty() || !tmpl.qwen3_coder_compact_think || !tmpl.qwen3_coder_strict_effort) {
++        return caps.reasoning_effort_rejected;
++    }
++    std::vector<std::string> remaining;
++    for (const auto & effort : caps.reasoning_effort_rejected) {
++        const auto res = qwen3_coder_map_reasoning_effort(
++            caps, tmpl.qwen3_coder_strict_effort, tmpl.qwen3_coder_supports_off,
++            tmpl.qwen3_coder_rejects_off_when_on, tmpl.qwen3_coder_thinking_off_conflicts, effort, /*enable_thinking=*/true);
++        if (res.status != common_chat_reasoning_effort_status::mapped &&
++            res.status != common_chat_reasoning_effort_status::unchanged_supported) {
++            remaining.push_back(effort);
++        }
++    }
++    return remaining;
++}
 +
  common_chat_params common_chat_params_init_qwen3_coder(const common_chat_template &          tmpl,
                                                                const autoparser::generation_params & inputs) {
@@ -26,51 +517,71 @@ index 28f04b91..5408e258 100644
          "</tool_call>",
      };
  
-@@ -30,16 +29,56 @@ common_chat_params common_chat_params_init_qwen3_coder(const common_chat_templat
-         probe.enable_thinking       = false;
-         try {
-             compact_think = string_ends_with(common_chat_template_generation_prompt(tmpl, probe), "<think></think>");
-         } catch (const std::exception &) {
-             // a template that cannot render without thinking keeps the default layout
+     auto is_qwen3_coder  = !supports_reasoning;
+ 
+-    // Compact reasoning: "<think>" + reasoning + "</think>" + content with no separators (Qwen4), unlike the
+-    // "<think>\n...\n</think>\n\n" of Qwen3.5. The template shows it when thinking is turned off.
+-    bool compact_think = false;
+-    if (supports_reasoning) {
+-        autoparser::generation_params probe;
+-        probe.messages              = json::array({ { { "role", "user" }, { "content", "x" } } });
+-        probe.add_generation_prompt = true;
+-        probe.enable_thinking       = false;
+-        try {
+-            compact_think = string_ends_with(common_chat_template_generation_prompt(tmpl, probe), "<think></think>");
+-        } catch (const std::exception &) {
+-            // a template that cannot render without thinking keeps the default layout
++    const bool compact_think = tmpl.qwen3_coder_compact_think;
++
++    std::optional<json> additional_context;
++    if (compact_think && inputs.extra_context.is_object() && inputs.extra_context.contains("reasoning_effort")) {
++        const auto & raw_val = inputs.extra_context.at("reasoning_effort");
++        if (tmpl.qwen3_coder_strict_effort && !raw_val.is_string() && !raw_val.is_null()) {
++            throw std::invalid_argument("reasoning_effort must be a string or null");
          }
++        if (raw_val.is_string()) {
++            const auto & caps     = tmpl.caps;
++            const std::string raw = raw_val.get<std::string>();
++            if (raw.empty() && tmpl.qwen3_coder_strict_effort) {
++                additional_context = json{ { "reasoning_effort", nullptr } };
++            } else {
++                // Sync effective enable_thinking with extra_context (boolean or null) so non-server callers match rendering.
++                std::optional<bool> effective_enable_thinking = inputs.enable_thinking;
++                if (inputs.extra_context.contains("enable_thinking")) {
++                    const auto & et = inputs.extra_context.at("enable_thinking");
++                    if (et.is_boolean()) {
++                        effective_enable_thinking = et.get<bool>();
++                    } else if (et.is_null()) {
++                        effective_enable_thinking = std::nullopt;
++                    }
++                }
++                const auto res = qwen3_coder_map_reasoning_effort(
++                    caps, tmpl.qwen3_coder_strict_effort, tmpl.qwen3_coder_supports_off,
++                    tmpl.qwen3_coder_rejects_off_when_on, tmpl.qwen3_coder_thinking_off_conflicts, raw, effective_enable_thinking);
++                if (res.status == common_chat_reasoning_effort_status::conflict) {
++                    throw std::invalid_argument(
++                        "reasoning_effort \"" + raw + "\" conflicts with enable_thinking=" +
++                        (res.effort == "off" ? "true" : "false"));
++                } else if (res.status == common_chat_reasoning_effort_status::unsupported) {
++                    throw std::invalid_argument(
++                        "reasoning_effort \"" + raw + "\" is not supported by the chat template, supported levels: " +
++                        string_join(caps.reasoning_effort_levels, ", "));
++                } else if (res.status == common_chat_reasoning_effort_status::mapped) {
++                    additional_context = json{ { "reasoning_effort", res.effort } };
++                } else if (res.status == common_chat_reasoning_effort_status::not_applicable &&
++                           tmpl.qwen3_coder_strict_effort && !caps.reasoning_effort_levels.empty() && !raw.empty()) {
++                    const std::string lower_raw = qwen3_coder_ascii_tolower(raw);
++                    if (lower_raw == "off" || lower_raw == "none" || lower_raw == "disabled" || lower_raw == "false" ||
++                        (lower_raw == "minimal" && effective_enable_thinking.has_value() && !*effective_enable_thinking)) {
++                        throw std::invalid_argument(
++                            "reasoning_effort \"" + raw + "\" is not supported by the chat template, supported levels: " +
++                            string_join(caps.reasoning_effort_levels, ", "));
++                    }
++                }
++            }
++        }
      }
  
-+    // Qwen4 raises on reasoning_effort values outside (xhigh, high, low, off); normalize case and map
-+    // rejected OpenAI client values using the lower-or-equal ladder (medium -> low, max/maximum -> xhigh/high)
-+    // without touching permissive templates whose reasoning_effort_rejected list is empty.
-+    std::optional<json> additional_context;
-+    if (compact_think && inputs.extra_context.is_object() && inputs.extra_context.contains("reasoning_effort") &&
-+        inputs.extra_context.at("reasoning_effort").is_string()) {
-+        const auto caps       = tmpl.original_caps();
-+        const auto & levels   = caps.reasoning_effort_levels;
-+        const auto & rejected = caps.reasoning_effort_rejected;
-+        const std::string raw = inputs.extra_context.at("reasoning_effort").get<std::string>();
-+        std::string effort    = raw;
-+        for (char & c : effort) {
-+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-+        }
-+        auto has = [](const std::vector<std::string> & list, const std::string & v) {
-+            return std::find(list.begin(), list.end(), v) != list.end();
-+        };
-+        if (effort.empty() && !rejected.empty()) {
-+            additional_context = json{ { "reasoning_effort", nullptr } };
-+        } else if (has(levels, effort) || effort == "off") {
-+            if (effort != raw) {
-+                additional_context = json{ { "reasoning_effort", effort } };
-+            }
-+        } else if (!levels.empty() && (has(rejected, effort) || (effort == "maximum" && has(rejected, "max")))) {
-+            std::string mapped;
-+            if (effort == "minimal" || effort == "medium") {
-+                mapped = "low";
-+            } else if (effort == "max" || effort == "maximum") {
-+                mapped = has(levels, "xhigh") ? "xhigh" : "high";
-+            }
-+            if (!mapped.empty() && has(levels, mapped)) {
-+                additional_context = json{ { "reasoning_effort", mapped } };
-+            }
-+        }
-+    }
-+
 +    data.prompt            = common_chat_template_direct_apply_impl(tmpl, inputs, std::nullopt, std::nullopt, additional_context);
 +    data.generation_prompt = common_chat_template_generation_prompt_impl(tmpl, inputs, std::nullopt, std::nullopt, additional_context);
 +    data.format            = COMMON_CHAT_FORMAT_PEG_NATIVE;
@@ -83,11 +594,173 @@ index 28f04b91..5408e258 100644
          data.thinking_end_tags = { "\n</think>", "</think>", "<tool_call>" };
          if (compact_think) {
              data.thinking_end_tags = { "</think>", "<tool_call>" };
+diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
+--- a/tools/server/server-common.cpp
++++ b/tools/server/server-common.cpp
+@@ -1676,22 +1676,21 @@
+         }
+ 
+         if (!content.is_array()) {
+             throw std::invalid_argument("Expected 'content' to be a string or an array");
+         }
+ 
+         oaicompat_content_load_media(content, opt, out_files, media_marker, allow_media_marker_parts);
+     }
+-
+-    auto caps = common_chat_templates_get_caps(opt.tmpls.get());
+ 
+     common_chat_templates_inputs inputs;
+     inputs.messages               = common_chat_msgs_parse_oaicompat(messages);
+     inputs.tools                  = common_chat_tools_parse_oaicompat(tools);
++    const auto caps               = common_chat_templates_get_caps(opt.tmpls.get(), !inputs.tools.empty());
+     inputs.tool_choice            = common_chat_tool_choice_parse_oaicompat(tool_choice, inputs.tools);
+     inputs.json_schema            = json_schema.is_null() ? "" : json_schema.dump();
+     inputs.grammar                = grammar;
+     inputs.use_jinja              = opt.use_jinja;
+     inputs.parallel_tool_calls    = json_value(body, "parallel_tool_calls", caps.at("supports_parallel_tool_calls").get<bool>());
+     inputs.add_generation_prompt  = json_value(body, "add_generation_prompt", true);
+     inputs.continue_final_message = body.contains("continue_final_message") ?
+         common_chat_continuation_parse(body.at("continue_final_message")) :
+@@ -1731,50 +1730,101 @@
+     // merge the template args provided from command line with the args provided in the user request
+     auto chat_template_kwargs_object = json_value(body, "chat_template_kwargs", json::object());
+     inputs.chat_template_kwargs = opt.chat_template_kwargs;
+     for (const auto & item : chat_template_kwargs_object.items()) {
+         inputs.chat_template_kwargs[item.key()] = item.value().dump();
+     }
+ 
+     // parse the "enable_thinking" kwarg to override the default value
++    std::optional<bool> enable_thinking_override = inputs.enable_thinking;
+     auto enable_thinking_kwarg = json_value(inputs.chat_template_kwargs, "enable_thinking", std::string(""));
+     if (enable_thinking_kwarg == "true") {
+-        inputs.enable_thinking = true;
++        inputs.enable_thinking   = true;
++        enable_thinking_override = true;
+     } else if (enable_thinking_kwarg == "false") {
+-        inputs.enable_thinking = false;
++        inputs.enable_thinking   = false;
++        enable_thinking_override = false;
++    } else if (enable_thinking_kwarg == "null") {
++        enable_thinking_override = std::nullopt;
+     } else if (!enable_thinking_kwarg.empty() && enable_thinking_kwarg[0] == '"') {
+         throw std::invalid_argument("invalid type for \"enable_thinking\" (expected boolean, got string)");
+     }
+ 
+     // Parse the OAI "reasoning_effort" field; "none" (or "off") disables reasoning.
++    // Note: top-level "off"/"none"/"disabled"/"false" explicitly override enable_thinking=true
++    // (erasing reasoning_effort when the template lacks "off"/"none");
++    // top-level "" is treated as unset (preserving any CLI/request chat_template_kwargs value, including conflicts).
+     if (body.contains("reasoning_effort")) {
+-        auto reasoning_effort = json_value(body, "reasoning_effort", std::string(""));
+-        const auto levels = caps.at("reasoning_effort_levels").get<std::vector<std::string>>();
++        const auto raw_effort = json_value(body, "reasoning_effort", std::string(""));
++        auto reasoning_effort = raw_effort;
++        const auto levels     = caps.at("reasoning_effort_levels").get<std::vector<std::string>>();
++        const auto rejected   = caps.at("reasoning_effort_rejected").get<std::vector<std::string>>();
+         // clients spell the levels many ways: one the template does not know goes to the usual name
+-        std::transform(reasoning_effort.begin(), reasoning_effort.end(), reasoning_effort.begin(), ::tolower);
+-        if (std::find(levels.begin(), levels.end(), reasoning_effort) == levels.end()) {
++        std::transform(reasoning_effort.begin(), reasoning_effort.end(), reasoning_effort.begin(),
++            [](unsigned char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c); });
++        bool generic_minimal_fallback = false;
++        // Run template-specific mapping (e.g. Qwen4 compact-think: "minimal" -> "low", or "off" when thinking is off)
++        // before the generic fallback so other templates keep "minimal" -> "none".
++        const auto mapped = common_chat_templates_map_reasoning_effort(
++            opt.tmpls.get(), reasoning_effort, !inputs.tools.empty(), enable_thinking_override);
++        bool mapper_accepted_off = false;
++        if (mapped.status == common_chat_reasoning_effort_status::conflict) {
++            if (mapped.effort == "off") {
++                // Top-level "off" explicitly disables thinking even if enable_thinking=true was set in kwargs.
++                reasoning_effort    = "off";
++                mapper_accepted_off = true;
++            } else {
++                throw std::invalid_argument("reasoning_effort \"" + raw_effort + "\" conflicts with enable_thinking=false");
++            }
++        } else if (mapped.status == common_chat_reasoning_effort_status::unsupported) {
++            throw std::invalid_argument("reasoning_effort \"" + raw_effort + "\" is not supported by the chat template, supported levels: " + string_join(levels, ", "));
++        } else if (mapped.status == common_chat_reasoning_effort_status::mapped ||
++                   mapped.status == common_chat_reasoning_effort_status::unchanged_supported) {
++            reasoning_effort    = mapped.effort;
++            mapper_accepted_off = (reasoning_effort == "off");
++        } else if (std::find(levels.begin(), levels.end(), reasoning_effort) == levels.end()) {
+             if (reasoning_effort == "off" || reasoning_effort == "minimal" || reasoning_effort == "disabled" || reasoning_effort == "false") {
++                generic_minimal_fallback = (reasoning_effort == "minimal");
+                 reasoning_effort = "none";
+             } else if (reasoning_effort == "max" || reasoning_effort == "maximum") {
+-                reasoning_effort = "high";
++                // Pick the highest level the template actually declares (handles "maximum" -> "max" too)
++                bool found_max = false;
++                for (const char * candidate : { "max", "xhigh", "high" }) {
++                    if (std::find(levels.begin(), levels.end(), candidate) != levels.end()) {
++                        reasoning_effort = candidate;
++                        found_max        = true;
++                        break;
++                    }
++                }
++                if (!found_max && reasoning_effort == "maximum" &&
++                    std::find(rejected.begin(), rejected.end(), "max") != rejected.end()) {
++                    throw std::invalid_argument("reasoning_effort \"" + raw_effort + "\" is not supported by the chat template, supported levels: " + string_join(levels, ", "));
++                }
+             }
+         }
+         if (reasoning_effort == "none" || reasoning_effort == "off") {
+-            inputs.enable_thinking = false;
+-            // Some models use reasoning_effort = none and some throw an exception, so check the model's list of effort levels first
+-            if (std::find(levels.begin(), levels.end(), reasoning_effort) != levels.end()) {
+-                inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
+-            } else {
++            if (generic_minimal_fallback && enable_thinking_kwarg == "true") {
++                // Preserve explicit enable_thinking=true kwarg when generic fallback mapped "minimal" -> "none"
++                // (e.g. Qwen3.5), and erase reasoning_effort so templates declaring "none" do not see conflicting kwargs.
+                 inputs.chat_template_kwargs.erase("reasoning_effort");
++            } else {
++                inputs.enable_thinking = false;
++                inputs.chat_template_kwargs.erase("enable_thinking");
++                // Some models use reasoning_effort = none and some throw an exception, so check the model's list
++                // (and keep "off" when explicitly validated by the template mapper even if omitted from levels).
++                if (mapper_accepted_off || std::find(levels.begin(), levels.end(), reasoning_effort) != levels.end()) {
++                    inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
++                } else {
++                    inputs.chat_template_kwargs.erase("reasoning_effort");
++                }
+             }
+         } else if (!reasoning_effort.empty()) {
+-            const auto rejected = caps.at("reasoning_effort_rejected").get<std::vector<std::string>>();
+-            if (std::find(rejected.begin(), rejected.end(), reasoning_effort) != rejected.end()) {
+-                throw std::invalid_argument("reasoning_effort \"" + reasoning_effort + "\" is not supported by the chat template, supported levels: " + string_join(levels, ", "));
++            if (std::find(rejected.begin(), rejected.end(), reasoning_effort) != rejected.end()) {
++                throw std::invalid_argument("reasoning_effort \"" + raw_effort + "\" is not supported by the chat template, supported levels: " + string_join(levels, ", "));
+             }
+             inputs.chat_template_kwargs["reasoning_effort"] = json(reasoning_effort).dump();
+         }
+     }
+ 
+     inputs.force_pure_content = opt.force_pure_content;
+ 
+     // Apply chat template to the list of messages
 diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
-index d3b9459e..904b3725 100644
 --- a/tests/test-chat.cpp
 +++ b/tests/test-chat.cpp
-@@ -10003,16 +10003,72 @@ static void test_qwen4_chat_session() {
+@@ -5,16 +5,17 @@
+ //
+ //    cmake -B build && cmake --build build --parallel && ./build/bin/test-chat ../minja/build/tests/*.jinja 2>/dev/null
+ //
+ #include "../src/llama-grammar.h"
+ #include "../src/unicode.h"
+ #include "../tools/server/server-chat.h"
+ #include "chat-auto-parser.h"
+ #include "chat.h"
++#include "parsers/parsers.h"
+ #include "json-schema-to-grammar.h"
+ #include "json-schema.h"
+ #include "common.h"
+ #include "ggml.h"
+ #include "log.h"
+ 
+ #include <algorithm>
+ #include <exception>
+@@ -10002,17 +10003,668 @@
+     // tool results are their own turn, "<|im_start|>tool"
      {
          bool found = false;
          common_chat_session session(tmpls.get(), nullptr, inputs);
@@ -95,12 +768,59 @@ index d3b9459e..904b3725 100644
              found |= d.role == COMMON_CHAT_ROLE_TOOL && d.delimiter == "<|im_start|>tool\n";
          }
          assert_equals(true, found);
-     }
++    }
++
++    // effective caps clear rejected values handled by the Qwen4 parser while keeping original_caps intact
++    const common_chat_template qwen4_raw_tmpl(read_file("models/templates/Qwen4-35B-A3B.jinja"), "", "");
++    assert_equals(json(std::vector<std::string>{ "minimal", "medium", "max" }).dump(),
++                  json(qwen4_raw_tmpl.original_caps().reasoning_effort_rejected).dump());
++    assert_equals(json(std::vector<std::string>{}).dump(),
++                  common_chat_templates_get_caps(tmpls.get()).at("reasoning_effort_rejected").dump());
++
++    // shared server/parser mapper aligns both entry points (and flips "minimal" -> "off" when thinking is disabled)
++    assert_equals(true, qwen4_raw_tmpl.qwen3_coder_compact_think);
++    assert_equals(true, qwen4_raw_tmpl.qwen3_coder_strict_effort);
++    assert_equals(true, qwen4_raw_tmpl.qwen3_coder_supports_off);
++    assert_equals(true, qwen4_raw_tmpl.qwen3_coder_rejects_off_when_on);
++    assert_equals(json(std::vector<std::string>{ "high", "low", "xhigh" }).dump(),
++                  json(std::vector<std::string>(qwen4_raw_tmpl.qwen3_coder_thinking_off_conflicts.begin(),
++                                                qwen4_raw_tmpl.qwen3_coder_thinking_off_conflicts.end())).dump());
++    auto assert_map = [](const common_chat_templates * t, const std::string & raw, bool has_tools, std::optional<bool> thinking,
++                         common_chat_reasoning_effort_status exp_status, const std::string & exp_effort) {
++        const auto res = common_chat_templates_map_reasoning_effort(t, raw, has_tools, thinking);
++        assert_equals(static_cast<int>(exp_status), static_cast<int>(res.status));
++        assert_equals(exp_effort, res.effort);
++    };
++    using st = common_chat_reasoning_effort_status;
++    assert_map(tmpls.get(), "minimal", false, true,         st::mapped,              "low");
++    assert_map(tmpls.get(), "MINIMAL", false, true,         st::mapped,              "low");
++    assert_map(tmpls.get(), "minimal", false, std::nullopt, st::mapped,              "low");
++    assert_map(tmpls.get(), "minimal", false, false,        st::mapped,              "off");
++    assert_map(tmpls.get(), "MINIMAL", false, false,        st::mapped,              "off");
++    assert_map(tmpls.get(), "medium",  false, true,         st::mapped,              "low");
++    assert_map(tmpls.get(), "medium",  false, std::nullopt, st::mapped,              "low");
++    assert_map(tmpls.get(), "medium",  false, false,        st::conflict,            "low");
++    assert_map(tmpls.get(), "low",     false, false,        st::conflict,            "low");
++    assert_map(tmpls.get(), "LOW",     false, false,        st::conflict,            "low");
++    assert_map(tmpls.get(), "high",    false, false,        st::conflict,            "high");
++    assert_map(tmpls.get(), "xhigh",   false, false,        st::conflict,            "xhigh");
++    assert_map(tmpls.get(), "max",     false, true,         st::mapped,              "xhigh");
++    assert_map(tmpls.get(), "max",     false, false,        st::conflict,            "xhigh");
++    assert_map(tmpls.get(), "maximum", false, true,         st::mapped,              "xhigh");
++    assert_map(tmpls.get(), "maximum", false, false,        st::conflict,            "xhigh");
++    assert_map(tmpls.get(), "OFF",     false, false,        st::mapped,              "off");
++    assert_map(tmpls.get(), "off",     false, false,        st::unchanged_supported, "off");
++    assert_map(tmpls.get(), "off",     false, true,         st::conflict,            "off");
++    assert_map(tmpls.get(), "OFF",     false, true,         st::conflict,            "off");
++    assert_map(tmpls.get(), "none",    false, false,        st::not_applicable,      "");
++    assert_map(tmpls.get(), "bogus",   false, true,         st::unsupported,         "bogus");
++    assert_map(tmpls.get(), "",        false, true,         st::not_applicable,      "");
 +
 +    // common OpenAI reasoning_effort values and case variants map safely onto Qwen4 supported efforts
 +    for (const auto & [effort, expected] : std::vector<std::pair<std::string, std::string>>{
 +             { "",        "Reasoning effort is set to high." },
 +             { "minimal", "Reasoning effort is set to low." },
++             { "MINIMAL", "Reasoning effort is set to low." },
 +             { "medium",  "Reasoning effort is set to low." },
 +             { "Medium",  "Reasoning effort is set to low." },
 +             { "low",     "Reasoning effort is set to low." },
@@ -108,6 +828,7 @@ index d3b9459e..904b3725 100644
 +             { "high",    "Reasoning effort is set to high." },
 +             { "HIGH",    "Reasoning effort is set to high." },
 +             { "xhigh",   "Reasoning effort is set to xhigh." },
++             { "XHIGH",   "Reasoning effort is set to xhigh." },
 +             { "max",     "Reasoning effort is set to xhigh." },
 +             { "MAX",     "Reasoning effort is set to xhigh." },
 +             { "maximum", "Reasoning effort is set to xhigh." },
@@ -121,8 +842,8 @@ index d3b9459e..904b3725 100644
 +        assert_equals(std::string("<|im_start|>assistant\n<think>"), params.generation_prompt);
 +    }
 +
-+    // "off" (case-insensitive) stays valid when thinking is disabled
-+    for (const auto & effort : { "off", "OFF" }) {
++    // "off", "minimal" (case-insensitive), and "" stay valid when thinking is disabled
++    for (const auto & effort : { "off", "OFF", "minimal", "MINIMAL", "" }) {
 +        common_chat_templates_inputs eff;
 +        eff.messages = { message_user };
 +        eff.add_generation_prompt = true;
@@ -133,24 +854,571 @@ index d3b9459e..904b3725 100644
 +        assert_equals(std::string("<|im_start|>assistant\n<think></think>"), params.generation_prompt);
 +    }
 +
-+    // invalid kwargs values and thinking conflicts still fail instead of silently overriding enable_thinking
-+    for (const auto & [thinking, effort] : std::vector<std::pair<bool, std::string>>{
-+             { true,  "bogus" },
-+             { true,  "none" },
-+             { true,  "off" },
-+             { false, "medium" } }) {
++    // extra_context["enable_thinking"] (boolean / null) overrides inputs.enable_thinking for non-server callers
++    {
++        common_chat_templates_inputs eff;
++        eff.messages = { message_user };
++        eff.add_generation_prompt = true;
++        eff.enable_thinking = true;
++        eff.chat_template_kwargs["enable_thinking"] = "false";
++        eff.chat_template_kwargs["reasoning_effort"] = json("minimal").dump();
++        const auto params = common_chat_templates_apply(tmpls.get(), eff);
++        assert_contains(params.prompt.str(), "Reasoning effort is set to off.");
++        assert_equals(std::string("<|im_start|>assistant\n<think></think>"), params.generation_prompt);
++    }
++    {
++        common_chat_templates_inputs eff;
++        eff.messages = { message_user };
++        eff.add_generation_prompt = true;
++        eff.enable_thinking = false;
++        eff.chat_template_kwargs["enable_thinking"] = "null";
++        eff.chat_template_kwargs["reasoning_effort"] = json("medium").dump();
++        const auto params = common_chat_templates_apply(tmpls.get(), eff);
++        assert_contains(params.prompt.str(), "Reasoning effort is set to low.");
++    }
++
++    // unrelated chat_template_kwargs survive reasoning_effort mapping (additional_context merges)
++    {
++        common_chat_msg prev_user;
++        prev_user.role = "user";
++        prev_user.content = "First question";
++        common_chat_msg prev_asst;
++        prev_asst.role = "assistant";
++        prev_asst.reasoning_content = "OLD_HIDDEN_THOUGHT";
++        prev_asst.content = "First answer";
++        for (const bool preserve : { true, false }) {
++            common_chat_templates_inputs eff;
++            eff.messages = { prev_user, prev_asst, message_user };
++            eff.add_generation_prompt = true;
++            eff.chat_template_kwargs["reasoning_effort"] = json("medium").dump();
++            eff.chat_template_kwargs["preserve_thinking"] = preserve ? "true" : "false";
++            const auto params = common_chat_templates_apply(tmpls.get(), eff);
++            assert_contains(params.prompt.str(), "Reasoning effort is set to low.");
++            assert_equals(preserve, params.prompt.str().find("OLD_HIDDEN_THOUGHT") != std::string::npos);
++        }
++    }
++
++    // invalid kwargs values and thinking conflicts fail uniformly with std::invalid_argument (HTTP 400)
++    for (const auto & [thinking, effort, expected_err] : std::vector<std::tuple<bool, std::string, std::string>>{
++             { true,  "bogus",    "reasoning_effort \"bogus\" is not supported" },
++             { true,  "none",     "reasoning_effort \"none\" is not supported" },
++             { true,  "disabled", "reasoning_effort \"disabled\" is not supported" },
++             { true,  "false",    "reasoning_effort \"false\" is not supported" },
++             { true,  "off",      "reasoning_effort \"off\" conflicts with enable_thinking=true" },
++             { true,  "OFF",      "reasoning_effort \"OFF\" conflicts with enable_thinking=true" },
++             { false, "medium",   "reasoning_effort \"medium\" conflicts with enable_thinking=false" },
++             { false, "low",      "reasoning_effort \"low\" conflicts with enable_thinking=false" },
++             { false, "LOW",      "reasoning_effort \"LOW\" conflicts with enable_thinking=false" },
++             { false, "high",     "reasoning_effort \"high\" conflicts with enable_thinking=false" },
++             { false, "xhigh",    "reasoning_effort \"xhigh\" conflicts with enable_thinking=false" },
++             { false, "max",      "reasoning_effort \"max\" conflicts with enable_thinking=false" },
++             { false, "maximum",  "reasoning_effort \"maximum\" conflicts with enable_thinking=false" } }) {
 +        common_chat_templates_inputs eff;
 +        eff.messages = { message_user };
 +        eff.add_generation_prompt = true;
 +        eff.enable_thinking = thinking;
 +        eff.chat_template_kwargs["reasoning_effort"] = json(effort).dump();
-+        bool threw = false;
++        bool saw_invalid_arg = false;
++        std::string err;
 +        try {
 +            (void) common_chat_templates_apply(tmpls.get(), eff);
-+        } catch (const std::exception &) {
-+            threw = true;
++        } catch (const std::invalid_argument & e) {
++            saw_invalid_arg = true;
++            err = e.what();
++        } catch (const std::exception & e) {
++            err = e.what();
 +        }
-+        assert_equals(true, threw);
++        assert_equals(true, saw_invalid_arg);
++        assert_contains(err, expected_err);
++    }
++
++    // OpenAI top-level oaicompat_chat_params_parse parity on Qwen4
++    auto parse_oai = [](common_chat_templates_ptr & t, json body, bool default_enable_thinking = true) {
++        server_chat_params opt;
++        opt.tmpls            = std::move(t);
++        opt.use_jinja        = true;
++        opt.enable_thinking  = default_enable_thinking;
++        opt.reasoning_budget = -1;
++        opt.reasoning_format = COMMON_REASONING_FORMAT_NONE;
++        std::vector<raw_buffer> out_files;
++        common_chat_session     out_session;
++        try {
++            auto parsed = oaicompat_chat_params_parse(nullptr, body, opt, out_files, out_session);
++            t = std::move(opt.tmpls);
++            return parsed;
++        } catch (...) {
++            t = std::move(opt.tmpls);
++            throw;
++        }
++    };
++    const json oai_msgs = json::array({ json{ { "role", "user" }, { "content", "Hello" } } });
++    {
++        auto p_min_on  = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "minimal" } });
++        auto p_med_on  = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "medium" } });
++        auto p_med_nul = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "medium" }, { "chat_template_kwargs", { { "enable_thinking", nullptr } } } }, false);
++        auto p_max_on  = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "max" } });
++        auto p_mxm_on  = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "maximum" } });
++        auto p_min_off = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "minimal" }, { "chat_template_kwargs", { { "enable_thinking", false } } } });
++        auto p_off_low = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "off" } });
++        auto p_off_up  = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "OFF" } });
++        auto p_off_t   = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "off" }, { "chat_template_kwargs", { { "enable_thinking", true } } } });
++        auto p_none    = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "none" } });
++        auto p_none_t  = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "none" }, { "chat_template_kwargs", { { "enable_thinking", true } } } });
++        auto p_empty   = parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "" }, { "chat_template_kwargs", { { "reasoning_effort", "low" } } } });
++        assert_contains(p_min_on.at("prompt").get<std::string>(), "Reasoning effort is set to low.");
++        assert_contains(p_med_on.at("prompt").get<std::string>(), "Reasoning effort is set to low.");
++        assert_contains(p_med_nul.at("prompt").get<std::string>(), "Reasoning effort is set to low.");
++        assert_contains(p_max_on.at("prompt").get<std::string>(), "Reasoning effort is set to xhigh.");
++        assert_contains(p_mxm_on.at("prompt").get<std::string>(), "Reasoning effort is set to xhigh.");
++        assert_contains(p_min_off.at("prompt").get<std::string>(), "Reasoning effort is set to off.");
++        assert_equals(p_off_low.at("prompt").get<std::string>(), p_min_off.at("prompt").get<std::string>());
++        assert_equals(p_off_up.at("prompt").get<std::string>(),  p_min_off.at("prompt").get<std::string>());
++        assert_equals(p_off_t.at("prompt").get<std::string>(),   p_min_off.at("prompt").get<std::string>());
++        assert_equals(p_none.at("prompt").get<std::string>(),    p_min_off.at("prompt").get<std::string>());
++        assert_equals(p_none_t.at("prompt").get<std::string>(),  p_min_off.at("prompt").get<std::string>());
++        assert_contains(p_min_off.at("prompt").get<std::string>(), "<think></think>");
++        assert_contains(p_empty.at("prompt").get<std::string>(), "Reasoning effort is set to low.");
++        for (const auto & effort : { "medium", "low", "LOW", "high", "xhigh", "max", "maximum" }) {
++            bool saw_invalid_arg = false;
++            std::string err;
++            try {
++                (void) parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", effort }, { "chat_template_kwargs", { { "enable_thinking", false } } } });
++            } catch (const std::invalid_argument & e) {
++                saw_invalid_arg = true;
++                err = e.what();
++            }
++            assert_equals(true, saw_invalid_arg);
++            assert_contains(err, std::string("reasoning_effort \"") + effort + "\" conflicts with enable_thinking=false");
++        }
++        {
++            bool saw_invalid_arg = false;
++            std::string err;
++            try {
++                (void) parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "bogus" } });
++            } catch (const std::invalid_argument & e) {
++                saw_invalid_arg = true;
++                err = e.what();
++            }
++            assert_equals(true, saw_invalid_arg);
++            assert_contains(err, "reasoning_effort \"bogus\" is not supported");
++        }
++        {
++            // Explicit "" top-level is treated as unset, so pre-existing conflicting kwargs are preserved and rejected.
++            bool saw_invalid_arg = false;
++            std::string err;
++            try {
++                (void) parse_oai(tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "" }, { "chat_template_kwargs", { { "reasoning_effort", "high" }, { "enable_thinking", false } } } });
++            } catch (const std::invalid_argument & e) {
++                saw_invalid_arg = true;
++                err = e.what();
++            }
++            assert_equals(true, saw_invalid_arg);
++            assert_contains(err, "reasoning_effort \"high\" conflicts with enable_thinking=false");
++        }
++        // Non-string, non-null direct kwargs on strict compact-think templates throw std::invalid_argument (HTTP 400)
++        for (const char * bad_json : { "123", "false", "[]", "{}" }) {
++            common_chat_templates_inputs kw;
++            kw.messages = { message_user };
++            kw.add_generation_prompt = true;
++            kw.chat_template_kwargs["reasoning_effort"] = bad_json;
++            bool saw_invalid_arg = false;
++            std::string err;
++            try {
++                (void) common_chat_templates_apply(tmpls.get(), kw);
++            } catch (const std::invalid_argument & e) {
++                saw_invalid_arg = true;
++                err = e.what();
++            }
++            assert_equals(true, saw_invalid_arg);
++            assert_contains(err, "reasoning_effort must be a string or null");
++        }
++        {
++            common_chat_templates_inputs kw;
++            kw.messages = { message_user };
++            kw.add_generation_prompt = true;
++            kw.chat_template_kwargs["reasoning_effort"] = "null";
++            assert_contains(common_chat_templates_apply(tmpls.get(), kw).prompt.str(), "Reasoning effort is set to ");
++        }
+     }
++
++    // synthetic compact-think template supporting "max": "maximum" -> "max", rejected "xhigh" stays rejected,
++    // and enable_thinking=false + "medium"/"low" succeed because template does not reject thinking conflicts
++    {
++        const std::string max_tmpl = R"jinja(
++{#- <tool_call><function=f><parameter=p> -#}
++{%- set reasoning_effort = reasoning_effort | default(none) -%}
++{%- if reasoning_effort is not none and reasoning_effort not in ('max', 'high', 'low', 'off') -%}
++    {{- raise_exception('bad effort ' ~ reasoning_effort) -}}
++{%- endif -%}
++<|im_start|>system
++effort={{ reasoning_effort if reasoning_effort is not none else 'high' }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++<think>{%- if enable_thinking is defined and not enable_thinking %}</think>{%- endif -%}{%- endif -%}
++)jinja";
++        common_chat_templates_ptr max_tmpls(common_chat_templates_init(nullptr, max_tmpl));
++        const common_chat_template max_raw_tmpl(max_tmpl, "", "");
++        assert_equals(true,  max_raw_tmpl.qwen3_coder_compact_think);
++        assert_equals(true,  max_raw_tmpl.qwen3_coder_supports_off);
++        assert_equals(false, max_raw_tmpl.qwen3_coder_rejects_off_when_on);
++        assert_equals(true,  max_raw_tmpl.qwen3_coder_thinking_off_conflicts.empty());
++        assert_map(max_tmpls.get(), "maximum", false, true,  st::mapped, "max");
++        assert_map(max_tmpls.get(), "medium",  false, false, st::mapped, "low");
++        assert_equals(json(std::vector<std::string>{ "xhigh" }).dump(),
++                      common_chat_templates_get_caps(max_tmpls.get()).at("reasoning_effort_rejected").dump());
++        auto p_max = parse_oai(max_tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "maximum" } });
++        auto p_med = parse_oai(max_tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "medium" }, { "chat_template_kwargs", { { "enable_thinking", false } } } });
++        assert_contains(p_max.at("prompt").get<std::string>(), "effort=max");
++        assert_contains(p_med.at("prompt").get<std::string>(), "effort=low");
++        common_chat_templates_inputs kw_max;
++        kw_max.messages = { message_user };
++        kw_max.add_generation_prompt = true;
++        kw_max.chat_template_kwargs["reasoning_effort"] = json("maximum").dump();
++        assert_contains(common_chat_templates_apply(max_tmpls.get(), kw_max).prompt.str(), "effort=max");
++        std::string xh_err;
++        try {
++            (void) parse_oai(max_tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "xhigh" } });
++        } catch (const std::invalid_argument & e) {
++            xh_err = e.what();
++        }
++        assert_contains(xh_err, "reasoning_effort \"xhigh\" is not supported");
++    }
++
++    // synthetic mixed compact-think template: "low" permitted when thinking is off, "high" rejected as thinking conflict
++    {
++        const std::string mixed_tmpl = R"jinja(
++{#- <tool_call><function=f><parameter=p> -#}
++{%- set reasoning_effort = reasoning_effort | default(none) -%}
++{%- if reasoning_effort is not none and reasoning_effort not in ('high', 'low', 'off') -%}
++    {{- raise_exception('bad effort ' ~ reasoning_effort) -}}
++{%- endif -%}
++{%- if enable_thinking is defined and not enable_thinking and reasoning_effort == 'high' -%}
++    {{- raise_exception('Conflicting thinking settings for high') -}}
++{%- endif -%}
++<|im_start|>system
++effort={{ reasoning_effort if reasoning_effort is not none else 'low' }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++<think>{%- if enable_thinking is defined and not enable_thinking %}</think>{%- endif -%}{%- endif -%}
++)jinja";
++        common_chat_templates_ptr mx_tmpls(common_chat_templates_init(nullptr, mixed_tmpl));
++        const common_chat_template mx_raw(mixed_tmpl, "", "");
++        assert_equals(true, mx_raw.qwen3_coder_compact_think);
++        assert_equals(json(std::vector<std::string>{ "high" }).dump(),
++                      json(std::vector<std::string>(mx_raw.qwen3_coder_thinking_off_conflicts.begin(),
++                                                    mx_raw.qwen3_coder_thinking_off_conflicts.end())).dump());
++        auto p_low_off = parse_oai(mx_tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "low" }, { "chat_template_kwargs", { { "enable_thinking", false } } } });
++        assert_contains(p_low_off.at("prompt").get<std::string>(), "effort=low");
++        bool saw_invalid_arg = false;
++        std::string err;
++        try {
++            (void) parse_oai(mx_tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "high" }, { "chat_template_kwargs", { { "enable_thinking", false } } } });
++        } catch (const std::invalid_argument & e) {
++            saw_invalid_arg = true;
++            err = e.what();
++        }
++        assert_equals(true, saw_invalid_arg);
++        assert_contains(err, "reasoning_effort \"high\" conflicts with enable_thinking=false");
++    }
++
++    // synthetic compact-think template that rejects "off": top-level disable aliases ("off"/"OFF"/"none"/"disabled"/"false"
++    // and thinking-off "minimal") disable thinking consistently, while direct kwargs reject them with invalid_argument (HTTP 400)
++    {
++        const std::string no_off_tmpl = R"jinja(
++{#- <tool_call><function=f><parameter=p> -#}
++{%- set reasoning_effort = reasoning_effort | default(none) -%}
++{%- if reasoning_effort is not none and reasoning_effort not in ('high', 'low') -%}
++    {{- raise_exception('bad effort ' ~ reasoning_effort) -}}
++{%- endif -%}
++<|im_start|>system
++effort={{ reasoning_effort if reasoning_effort is not none else 'high' }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++<think>{%- if enable_thinking is defined and not enable_thinking %}</think>{%- endif -%}{%- endif -%}
++)jinja";
++        common_chat_templates_ptr no_off_tmpls(common_chat_templates_init(nullptr, no_off_tmpl));
++        const common_chat_template no_off_raw(no_off_tmpl, "", "");
++        assert_equals(true,  no_off_raw.qwen3_coder_compact_think);
++        assert_equals(false, no_off_raw.qwen3_coder_supports_off);
++        assert_map(no_off_tmpls.get(), "OFF",     false, false, st::not_applicable, "");
++        assert_map(no_off_tmpls.get(), "off",     false, false, st::not_applicable, "");
++        assert_map(no_off_tmpls.get(), "minimal", false, false, st::not_applicable, "");
++        auto p_ref_off = parse_oai(no_off_tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "none" } });
++        assert_contains(p_ref_off.at("prompt").get<std::string>(), "<think></think>");
++        for (const auto & [thinking, effort] : std::vector<std::pair<bool, std::string>>{
++                 { true, "off" }, { false, "off" }, { false, "OFF" }, { true, "disabled" }, { true, "false" }, { false, "minimal" } }) {
++            auto p_top = parse_oai(no_off_tmpls, { { "messages", oai_msgs }, { "reasoning_effort", effort }, { "chat_template_kwargs", { { "enable_thinking", thinking } } } });
++            assert_equals(p_ref_off.at("prompt").get<std::string>(), p_top.at("prompt").get<std::string>());
++            common_chat_templates_inputs kw;
++            kw.messages = { message_user };
++            kw.add_generation_prompt = true;
++            kw.enable_thinking = thinking;
++            kw.chat_template_kwargs["reasoning_effort"] = json(effort).dump();
++            bool saw_invalid_arg = false;
++            std::string kw_err;
++            try {
++                (void) common_chat_templates_apply(no_off_tmpls.get(), kw);
++            } catch (const std::invalid_argument & e) {
++                saw_invalid_arg = true;
++                kw_err = e.what();
++            }
++            assert_equals(true, saw_invalid_arg);
++            assert_contains(kw_err, "reasoning_effort \"" + effort + "\" is not supported");
++        }
++    }
++
++    // strict non-compact template lacking max/xhigh/high: top-level "maximum" normalizes to "max" and fails validation with "maximum"
++    {
++        const std::string low_med_tmpl = R"jinja(
++{%- set reasoning_effort = reasoning_effort | default('low') -%}
++{%- if reasoning_effort not in ('low', 'medium') -%}
++    {{- raise_exception('bad effort ' ~ reasoning_effort) -}}
++{%- endif -%}
++<|im_start|>system
++effort={{ reasoning_effort }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++{%- endif -%}
++)jinja";
++        common_chat_templates_ptr lm_tmpls(common_chat_templates_init(nullptr, low_med_tmpl));
++        bool saw_invalid_arg = false;
++        std::string err;
++        try {
++            (void) parse_oai(lm_tmpls, { { "messages", oai_msgs }, { "reasoning_effort", "maximum" } });
++        } catch (const std::invalid_argument & e) {
++            saw_invalid_arg = true;
++            err = e.what();
++        }
++        assert_equals(true, saw_invalid_arg);
++        assert_contains(err, "reasoning_effort \"maximum\" is not supported");
++    }
++
++    // non-compact qwen3_coder template (Qwen3.5) is untouched by the mapper and preserves explicit enable_thinking=true on top-level "minimal"
++    {
++        auto q35 = read_templates("models/templates/Qwen3.5-4B.jinja");
++        const common_chat_template q35_raw_tmpl(read_file("models/templates/Qwen3.5-4B.jinja"), "", "");
++        assert_equals(true, q35_raw_tmpl.params_init == common_chat_params_init_qwen3_coder);
++        assert_equals(false, q35_raw_tmpl.qwen3_coder_compact_think);
++        assert_map(q35.get(), "minimal", false, true, st::not_applicable, "");
++        assert_map(q35.get(), "medium",  false, true, st::not_applicable, "");
++        assert_map(q35.get(), "max",     false, true, st::not_applicable, "");
++        auto p_q35 = parse_oai(q35, { { "messages", oai_msgs }, { "reasoning_effort", "minimal" }, { "chat_template_kwargs", { { "enable_thinking", true } } } });
++        assert_contains(p_q35.at("prompt").get<std::string>(), "<think>\n");
++        auto p_q35_def = parse_oai(q35, { { "messages", oai_msgs }, { "reasoning_effort", "minimal" } });
++        assert_contains(p_q35_def.at("prompt").get<std::string>(), "<think>\n\n</think>\n\n");
++        auto p_q35_off = parse_oai(q35, { { "messages", oai_msgs }, { "reasoning_effort", "off" }, { "chat_template_kwargs", { { "enable_thinking", true } } } });
++        assert_contains(p_q35_off.at("prompt").get<std::string>(), "<think>\n\n</think>\n\n");
++    }
++
++    // non-Qwen4 IFM-K2-Horizon keeps generic top-level "minimal" -> "none" (matches "none" default) and "max" -> "high"
++    {
++        auto ifm = read_templates("models/templates/IFM-K2-Horizon.jinja");
++        auto p_min  = parse_oai(ifm, { { "messages", oai_msgs }, { "reasoning_effort", "minimal" } });
++        auto p_none = parse_oai(ifm, { { "messages", oai_msgs }, { "reasoning_effort", "none" } });
++        auto p_max  = parse_oai(ifm, { { "messages", oai_msgs }, { "reasoning_effort", "max" } });
++        auto p_high = parse_oai(ifm, { { "messages", oai_msgs }, { "reasoning_effort", "high" } });
++        auto p_low  = parse_oai(ifm, { { "messages", oai_msgs }, { "reasoning_effort", "low" } });
++        assert_equals(p_none.at("prompt").get<std::string>(), p_min.at("prompt").get<std::string>());
++        assert_equals(p_high.at("prompt").get<std::string>(), p_max.at("prompt").get<std::string>());
++        assert_contains(p_low.at("prompt").get<std::string>(), "<ifm|think_faster>");
++        assert_equals(true, p_min.at("prompt").get<std::string>() != p_low.at("prompt").get<std::string>());
++    }
++
++    // DeepSeek-V4 top-level "maximum" resolves to declared "max"
++    {
++        auto ds = read_templates("models/templates/deepseek-ai-DeepSeek-V4.jinja");
++        auto p_mxm = parse_oai(ds, { { "messages", oai_msgs }, { "reasoning_effort", "maximum" } });
++        auto p_max = parse_oai(ds, { { "messages", oai_msgs }, { "reasoning_effort", "max" } });
++        assert_equals(p_max.at("prompt").get<std::string>(), p_mxm.at("prompt").get<std::string>());
++    }
++
++    // permissive compact-think template (rejected=[]): sentinel probe marks it non-strict so top-level "off" -> "none"
++    // and direct kwargs "OFF" stay untouched
++    {
++        const std::string perm_tmpl = R"jinja(
++{#- <tool_call><function=f><parameter=p> -#}
++{%- set reasoning_effort = reasoning_effort | default('high') -%}
++<|im_start|>system
++{%- if reasoning_effort == 'none' %}effort=NONE{%- elif reasoning_effort == 'low' %}effort=LOW{%- else %}effort={{ reasoning_effort }}{%- endif %}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++<think>{%- if enable_thinking is defined and not enable_thinking %}</think>{%- endif -%}{%- endif -%}
++)jinja";
++        common_chat_templates_ptr pt(common_chat_templates_init(nullptr, perm_tmpl));
++        const common_chat_template pr(perm_tmpl, "", "");
++        assert_equals(true,  pr.qwen3_coder_compact_think);
++        assert_equals(false, pr.qwen3_coder_strict_effort);
++        assert_equals(false, pr.qwen3_coder_supports_off);
++        assert_contains(parse_oai(pt, { { "messages", oai_msgs }, { "reasoning_effort", "off" } }).at("prompt").get<std::string>(), "effort=NONE");
++        for (const char * raw_kw : { "OFF", "HIGH" }) {
++            common_chat_templates_inputs kw;
++            kw.messages = { message_user };
++            kw.add_generation_prompt = true;
++            kw.chat_template_kwargs["reasoning_effort"] = json(raw_kw).dump();
++            assert_contains(common_chat_templates_apply(pt.get(), kw).prompt.str(), std::string("effort=") + raw_kw);
++        }
++    }
++
++    // strict all-7 compact-think template (rejected=[]): unknown "bogus" and kwargs "disabled"/"false" still return invalid_argument
++    {
++        const std::string all7_strict = R"jinja(
++{#- <tool_call><function=f><parameter=p> -#}
++{%- set reasoning_effort = reasoning_effort | default('high') -%}
++{%- if reasoning_effort not in ('none', 'minimal', 'low', 'medium', 'high', 'max', 'xhigh') -%}
++    {{- raise_exception('bad effort ' ~ reasoning_effort) -}}
++{%- endif -%}
++<|im_start|>system
++effort={{ reasoning_effort }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++<think>{%- if enable_thinking is defined and not enable_thinking %}</think>{%- endif -%}{%- endif -%}
++)jinja";
++        common_chat_templates_ptr at(common_chat_templates_init(nullptr, all7_strict));
++        const common_chat_template ar(all7_strict, "", "");
++        assert_equals(true, ar.qwen3_coder_compact_think);
++        assert_equals(true, ar.qwen3_coder_strict_effort);
++        assert_equals(true, ar.original_caps().reasoning_effort_rejected.empty());
++        bool saw_top = false;
++        try {
++            (void) parse_oai(at, { { "messages", oai_msgs }, { "reasoning_effort", "bogus" } });
++        } catch (const std::invalid_argument & e) {
++            saw_top = std::string(e.what()).find("reasoning_effort \"bogus\" is not supported") != std::string::npos;
++        }
++        assert_equals(true, saw_top);
++        for (const auto & bad : { "bogus", "disabled", "false" }) {
++            bool saw_kw = false;
++            try {
++                common_chat_templates_inputs kw;
++                kw.messages = { message_user };
++                kw.add_generation_prompt = true;
++                kw.chat_template_kwargs["reasoning_effort"] = json(bad).dump();
++                (void) common_chat_templates_apply(at.get(), kw);
++            } catch (const std::invalid_argument & e) {
++                saw_kw = std::string(e.what()).find("is not supported") != std::string::npos;
++            }
++            assert_equals(true, saw_kw);
++        }
++    }
++
++    // strict compact-think template rejecting "off" when enable_thinking=true (caps_get omits "off" from levels, so exercises supports_off + rejects_off_when_on)
++    {
++        const std::string native_off = R"jinja(
++{#- <tool_call><function=f><parameter=p> -#}
++{%- set reasoning_effort = reasoning_effort | default('high') -%}
++{%- if reasoning_effort not in ('low', 'high', 'off') -%}
++    {{- raise_exception('bad effort ' ~ reasoning_effort) -}}
++{%- endif -%}
++{%- if enable_thinking is defined and enable_thinking and reasoning_effort == 'off' -%}
++    {{- raise_exception('off requires enable_thinking=false') -}}
++{%- endif -%}
++<|im_start|>system
++effort={{ reasoning_effort }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++<think>{%- if enable_thinking is defined and not enable_thinking %}</think>{%- endif -%}{%- endif -%}
++)jinja";
++        common_chat_templates_ptr nat(common_chat_templates_init(nullptr, native_off));
++        const common_chat_template nar(native_off, "", "");
++        assert_equals(true, nar.qwen3_coder_strict_effort);
++        assert_equals(true, nar.qwen3_coder_rejects_off_when_on);
++        assert_contains(parse_oai(nat, { { "messages", oai_msgs }, { "reasoning_effort", "off" }, { "chat_template_kwargs", { { "enable_thinking", true } } } }).at("prompt").get<std::string>(), "effort=off");
++        bool saw_kw = false;
++        try {
++            common_chat_templates_inputs kw;
++            kw.messages = { message_user };
++            kw.add_generation_prompt = true;
++            kw.enable_thinking = true;
++            kw.chat_template_kwargs["reasoning_effort"] = json("off").dump();
++            (void) common_chat_templates_apply(nat.get(), kw);
++        } catch (const std::invalid_argument & e) {
++            saw_kw = std::string(e.what()).find("conflicts with enable_thinking=true") != std::string::npos;
++        }
++        assert_equals(true, saw_kw);
++    }
++
++    // terse conflict message is detected differentially, while unrelated "missing/required" message is ignored
++    {
++        const std::string terse_tmpl = R"jinja(
++{#- <tool_call><function=f><parameter=p> -#}
++{%- set reasoning_effort = reasoning_effort | default('low') -%}
++{%- if reasoning_effort not in ('low', 'high') -%}
++    {{- raise_exception('bad effort ' ~ reasoning_effort) -}}
++{%- endif -%}
++{%- if enable_thinking is defined and not enable_thinking and reasoning_effort == 'high' -%}
++    {{- raise_exception('high is not allowed here') -}}
++{%- endif -%}
++<|im_start|>system
++effort={{ reasoning_effort }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++<think>{%- if enable_thinking is defined and not enable_thinking %}</think>{%- endif -%}{%- endif -%}
++)jinja";
++        const common_chat_template tr(terse_tmpl, "", "");
++        assert_equals(json(std::vector<std::string>{ "high" }).dump(),
++                      json(std::vector<std::string>(tr.qwen3_coder_thinking_off_conflicts.begin(),
++                                                    tr.qwen3_coder_thinking_off_conflicts.end())).dump());
++    }
++    {
++        const std::string unrelated_tmpl = R"jinja(
++{#- <tool_call><function=f><parameter=p> -#}
++{%- set reasoning_effort = reasoning_effort | default('low') -%}
++{%- if enable_thinking is defined and not enable_thinking and reasoning_effort == 'high' -%}
++    {{- raise_exception('Missing reasoning_effort configuration') -}}
++{%- endif -%}
++<|im_start|>system
++effort={{ reasoning_effort }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++<think>{%- if enable_thinking is defined and not enable_thinking %}</think>{%- endif -%}{%- endif -%}
++)jinja";
++        const common_chat_template ur(unrelated_tmpl, "", "");
++        assert_equals(true, ur.qwen3_coder_thinking_off_conflicts.empty());
++    }
++    // differential baseline check: template that fails on enable_thinking=true without reasoning_effort is not classified strict
++    {
++        const std::string baseline_fail_tmpl = R"jinja(
++{#- <tool_call><function=f><parameter=p> -#}
++{%- if reasoning_effort not in ('low', 'high') -%}
++    {{- raise_exception('bad effort') -}}
++{%- endif -%}
++<|im_start|>system
++effort={{ reasoning_effort }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++<think>{%- if enable_thinking is defined and not enable_thinking %}</think>{%- endif -%}{%- endif -%}
++)jinja";
++        const common_chat_template bf(baseline_fail_tmpl, "", "");
++        assert_equals(false, bf.qwen3_coder_strict_effort);
++    }
++    // non-compact template declaring "none" in levels: generic "minimal" + enable_thinking=true erases reasoning_effort instead of writing "none"
++    {
++        const std::string none_level_tmpl = R"jinja(
++{%- if reasoning_effort is defined and reasoning_effort not in ('none', 'low', 'high') -%}
++    {{- raise_exception('bad effort ' ~ reasoning_effort) -}}
++{%- endif -%}
++{%- if enable_thinking is defined and enable_thinking and reasoning_effort is defined and reasoning_effort == 'none' -%}
++    {{- raise_exception('none conflicts with enable_thinking=true') -}}
++{%- endif -%}
++<|im_start|>system
++think={{ enable_thinking | default(false) }} effort={{ reasoning_effort | default('unset') }}<|im_end|>
++{%- for m in messages %}<|im_start|>{{ m.role }}
++{{ m.content }}<|im_end|>
++{% endfor -%}{%- if add_generation_prompt %}<|im_start|>assistant
++{%- endif -%}
++)jinja";
++        auto nt = common_chat_templates_init(nullptr, none_level_tmpl);
++        auto p_nt = parse_oai(nt, { { "messages", oai_msgs }, { "reasoning_effort", "minimal" }, { "chat_template_kwargs", { { "enable_thinking", true } } } });
++        assert_contains(p_nt.at("prompt").get<std::string>(), "think=True effort=unset");
 +    }
  }
  
@@ -160,3 +1428,21 @@ index d3b9459e..904b3725 100644
          return std::string(n, '[') + std::string(n, ']');
      };
      // a schema of n nested array types
+@@ -10171,16 +10823,17 @@
+         assert_equals(json(expected).dump(), common_chat_templates_get_caps(tmpls.get()).at("reasoning_effort_rejected").dump());
+     };
+ 
+     assert_effort_rejected("models/templates/IFM-K2-Horizon.jinja", { "minimal", "xhigh", "max" });
+     assert_effort_rejected("models/templates/tencent-Hy3.jinja", { "minimal", "medium", "xhigh", "max" });
+     assert_effort_rejected("models/templates/deepseek-ai-DeepSeek-V4.jinja", {});
+     assert_effort_rejected("models/templates/openai-gpt-oss-120b.jinja", {});
+     assert_effort_rejected("models/templates/Cohere2MoE.jinja", {});
++    assert_effort_rejected("models/templates/Qwen4-35B-A3B.jinja", {});
+ }
+ 
+ static void test_msg_diffs_compute() {
+     LOG_DBG("%s\n", __func__);
+     {
+         common_chat_msg msg1;
+ 
+         common_chat_msg msg2;
