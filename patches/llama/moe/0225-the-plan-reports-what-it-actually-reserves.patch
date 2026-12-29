@@ -1,0 +1,24 @@
+diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
+index 991968a..1be3b4f 100644
+--- a/common/tosh-plan.cpp
++++ b/common/tosh-plan.cpp
+@@ -1240,17 +1240,18 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+                 p.n_ctx_checkpoints = n_min;
+                 p.projected_left_mib -= extra;
+             }
+         }
+         if (p.n_ctx_checkpoints < params.n_ctx_checkpoints) p.warnings.push_back("CONTEXT_CHECKPOINTS_REDUCED");
+         left -= p.n_ctx_checkpoints*p.checkpoint_mib;
+         p.projected_rss_mib += p.n_ctx_checkpoints*p.checkpoint_mib;
+     } else {
+-        p.n_ctx_checkpoints = params.n_ctx_checkpoints;
++        // without a selected candidate nothing loads, so report 0; selected plans keep the requested count
++        p.n_ctx_checkpoints = sel ? params.n_ctx_checkpoints : 0;
+     }
+     if (sel && params.cache_ram_mib != 0) {
+         const double want = params.cache_ram_mib > 0 ? params.cache_ram_mib : std::max(0.0, left);
+         p.prompt_cache_mib = std::clamp(std::floor(left), 0.0, want);
+         if (p.prompt_cache_mib < want) p.warnings.push_back("PROMPT_CACHE_REDUCED");
+         p.projected_rss_mib += p.prompt_cache_mib;
+     }
+     if (p.fallback.rfind("reserve lowered", 0) == 0) p.warnings.push_back("RESERVE_LOWERED");
