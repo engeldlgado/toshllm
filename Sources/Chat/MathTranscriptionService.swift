@@ -69,6 +69,7 @@ enum MathTranscriptionService {
             "messages": [["role": "system", "content": reviewInstructions], ["role": "user", "content": user]],
             "max_tokens": 4, "temperature": 0, "grammar": reviewGrammar, "cache_prompt": false,
             "chat_template_kwargs": ["enable_thinking": false],
+            "reasoning_effort": "off",
         ]
         if let model = ServerSettings.activeRouterModel() { body["model"] = model }
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)

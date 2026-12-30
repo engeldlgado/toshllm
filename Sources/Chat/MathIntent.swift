@@ -110,6 +110,7 @@ enum MathIntent: String, Equatable, CaseIterable {
                          ["role": "user", "content": String(text.prefix(4000)) + " /no_think"]],
             "max_tokens": 6, "temperature": 0, "grammar": grammar, "cache_prompt": false,
             "chat_template_kwargs": ["enable_thinking": false],
+            "reasoning_effort": "off",
         ]
         if let model = ServerSettings.activeRouterModel() { body["model"] = model }
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)

@@ -126,6 +126,7 @@ final class NeedleTest: ObservableObject {
             "messages": [["role": "user", "content": prompt]],
             "max_tokens": 32, "temperature": 0, "cache_prompt": false,
             "chat_template_kwargs": ["enable_thinking": false],
+            "reasoning_effort": "off",
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: req)

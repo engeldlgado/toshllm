@@ -174,6 +174,7 @@ final class WhisperTranscriptTests: XCTestCase {
         )
         XCTAssertEqual(body["model"] as? String, "translator")
         XCTAssertEqual((body["chat_template_kwargs"] as? [String: Any])?["enable_thinking"] as? Bool, false)
+        XCTAssertEqual(body["reasoning_effort"] as? String, "off")
         let responseFormat = try XCTUnwrap(body["response_format"] as? [String: Any])
         XCTAssertEqual(responseFormat["type"] as? String, "json_schema")
         let wrapper = try XCTUnwrap(responseFormat["json_schema"] as? [String: Any])
@@ -2713,6 +2714,20 @@ final class CompactionTests: XCTestCase {
         let message = ChatStore.emptyResponseMessage(finishReason: "length")
         XCTAssertTrue(message.contains("máximo de tokens") || message.contains("max tokens"), message)
         XCTAssertFalse(message.contains(" / "), "one language, not the pair")
+    }
+
+    func testSummarizeRequestBodyDisablesThinkingAndOverridesReasoningEffort() {
+        let body = ChatStore.summarizeRequestBody(prompt: "Summary input", model: "qwen4")
+        XCTAssertEqual(body["model"] as? String, "qwen4")
+        XCTAssertEqual(body["stream"] as? Bool, false)
+        XCTAssertEqual(body["temperature"] as? Double, 0.3)
+        XCTAssertEqual(body["max_tokens"] as? Int, 512)
+        XCTAssertEqual((body["chat_template_kwargs"] as? [String: Any])?["enable_thinking"] as? Bool, false)
+        XCTAssertEqual(body["reasoning_effort"] as? String, "off")
+
+        let noModelBody = ChatStore.summarizeRequestBody(prompt: "Summary input", model: nil)
+        XCTAssertNil(noModelBody["model"])
+        XCTAssertEqual(noModelBody["reasoning_effort"] as? String, "off")
     }
 }
 

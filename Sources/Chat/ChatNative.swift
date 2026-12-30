@@ -1316,6 +1316,8 @@ final class ChatStore: ObservableObject {
                 await MainActor.run { toolOwner?.toolTokens = schemas / 4 }
                 if reasoningOff {
                     body["chat_template_kwargs"] = ["enable_thinking": false]
+                    // Override server-level --reasoning-effort defaults so templates do not reject the conflict.
+                    body["reasoning_effort"] = "off"
                     // For templates that ignore enable_thinking (Qwen3.6 still
                     // prefills <think>): 0 forces the reasoning block to close now.
                     body["thinking_budget_tokens"] = 0
@@ -2430,6 +2432,22 @@ final class ChatStore: ObservableObject {
         return prompt
     }
 
+    nonisolated static func summarizeRequestBody(prompt: String, model: String?) -> [String: Any] {
+        let instructions = "You summarize conversations. Write a compact summary (at most ~250 words) of the conversation below, in the same language the conversation itself uses. Preserve key facts, decisions, names, numbers, code references and pending questions. Reply with the summary only."
+        var body: [String: Any] = [
+            "messages": [["role": "system", "content": instructions],
+                         ["role": "user", "content": prompt]],
+            "stream": false,
+            "temperature": 0.3,
+            "max_tokens": 512,
+            "chat_template_kwargs": ["enable_thinking": false],
+            // Override server-level --reasoning-effort defaults (e.g. medium) that conflict with enable_thinking=false.
+            "reasoning_effort": "off",
+        ]
+        if let model { body["model"] = model }
+        return body
+    }
+
     /// Non-streamed completion that condenses old turns. Returns nil on any
     /// failure; compaction is then retried after the next exchange.
     nonisolated private static func summarize(prompt: String, port: Int) async -> String? {
@@ -2440,16 +2458,7 @@ final class ChatStore: ObservableObject {
         if let key = ServerSettings.activeAPIKey() {
             req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         }
-        let instructions = "You summarize conversations. Write a compact summary (at most ~250 words) of the conversation below, in the same language the conversation itself uses. Preserve key facts, decisions, names, numbers, code references and pending questions. Reply with the summary only."
-        var body: [String: Any] = [
-            "messages": [["role": "system", "content": instructions],
-                         ["role": "user", "content": prompt]],
-            "stream": false,
-            "temperature": 0.3,
-            "max_tokens": 512,
-            "chat_template_kwargs": ["enable_thinking": false],
-        ]
-        if let model = ServerSettings.activeRouterModel() { body["model"] = model }
+        let body = summarizeRequestBody(prompt: prompt, model: ServerSettings.activeRouterModel())
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               (response as? HTTPURLResponse)?.statusCode == 200,
