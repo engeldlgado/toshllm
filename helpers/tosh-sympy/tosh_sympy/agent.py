@@ -392,6 +392,8 @@ class Turn:
         body.setdefault("chat_template_kwargs", {"enable_thinking": False})
         if body["chat_template_kwargs"].get("enable_thinking") is False:
             body.setdefault("thinking_budget_tokens", 0)
+            # override server-level --reasoning-effort defaults that conflict with enable_thinking=False
+            body["reasoning_effort"] = "off"
         system = self._system()
         messages = ([{"role": "system", "content": system}] if system else []) + self.history
         messages = messages + [{"role": "user", "content": self.question}] + self.messages
@@ -523,7 +525,8 @@ class Turn:
             "messages": [{"role": "system", "content": policy.INTENT_INSTRUCTIONS},
                          {"role": "user", "content": self.question[:4000] + " /no_think"}],
             "max_tokens": 6, "temperature": 0, "grammar": policy.INTENT_GRAMMAR, "cache_prompt": False,
-            "chat_template_kwargs": {"enable_thinking": False}}))
+            "chat_template_kwargs": {"enable_thinking": False},
+            "reasoning_effort": "off"}))
         _raise_failure(reply)
         try:
             word = reply["choices"][0]["message"]["content"].strip()
@@ -550,7 +553,8 @@ class Turn:
                          {"role": "user", "content": f"REQUEST:\n{request}\n\nCALL: {operation or ''}\n"
                                                      + "\n".join(lines) + " /no_think"}],
             "max_tokens": 4, "temperature": 0, "grammar": policy.REVIEW_GRAMMAR, "cache_prompt": False,
-            "chat_template_kwargs": {"enable_thinking": False}}))
+            "chat_template_kwargs": {"enable_thinking": False},
+            "reasoning_effort": "off"}))
         _raise_failure(answer)
         try:
             return answer["choices"][0]["message"]["content"].strip()

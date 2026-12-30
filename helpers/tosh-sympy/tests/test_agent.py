@@ -799,5 +799,38 @@ def test_an_operation_a_service_only_accepted_is_never_said_to_be_done():
     assert reply["tosh"]["calls"][0]["status"] == "accepted", reply["tosh"]["calls"]
 
 
+def test_reasoning_effort_off_matches_enable_thinking():
+    engine = Engine([
+        {"content": "", "tool_calls": [call("sympy_expression", operation="evaluate", expression="pi**4/15")]},
+        {"content": "Done."},
+    ], {"pi**4/15": MEMORY}, review="consistent", intent="computational")
+    agent.Turn(engine, {"messages": [{"role": "user", "content": "Integrate it."}]}).run()
+    intents = [b for b in engine.side if b["messages"][0]["content"].startswith("Classify")]
+    reviews = [b for b in engine.side if b["messages"][0]["content"].startswith("You check")]
+    assert len(intents) == 1 and len(reviews) == 1, engine.side
+    for side_body in intents + reviews:
+        assert side_body["chat_template_kwargs"] == {"enable_thinking": False}, side_body
+        assert side_body["reasoning_effort"] == "off", side_body
+
+    # default (omitted) chat_template_kwargs disables thinking and sets reasoning_effort=off
+    default_body = agent.Turn(engine, {"messages": [{"role": "user", "content": "Hi."}]})._body(None, None, None)
+    assert default_body["chat_template_kwargs"] == {"enable_thinking": False}, default_body
+    assert default_body["reasoning_effort"] == "off", default_body
+
+    # explicit enable_thinking=False also sets reasoning_effort=off
+    explicit_off = agent.Turn(
+        engine, {"chat_template_kwargs": {"enable_thinking": False}, "messages": [{"role": "user", "content": "Hi."}]}
+    )._body(None, None, None)
+    assert explicit_off["chat_template_kwargs"] == {"enable_thinking": False}, explicit_off
+    assert explicit_off["reasoning_effort"] == "off", explicit_off
+
+    # explicit enable_thinking=True leaves reasoning_effort omitted so thinking stays allowed
+    explicit_on = agent.Turn(
+        engine, {"chat_template_kwargs": {"enable_thinking": True}, "messages": [{"role": "user", "content": "Hi."}]}
+    )._body(None, None, None)
+    assert explicit_on["chat_template_kwargs"] == {"enable_thinking": True}, explicit_on
+    assert "reasoning_effort" not in explicit_on, explicit_on
+
+
 if __name__ == "__main__":
     main()

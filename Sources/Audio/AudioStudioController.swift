@@ -674,6 +674,7 @@ final class AudioStudioController: ObservableObject {
             "temperature": 0.1,
             "max_tokens": min(8192, max(2048, cues.reduce(0) { $0 + $1.text.count } * 2)),
             "chat_template_kwargs": ["enable_thinking": false],
+            "reasoning_effort": "off",
             "response_format": [
                 "type": "json_schema",
                 "json_schema": [
