@@ -1337,7 +1337,7 @@ final class ChatStore: ObservableObject {
                    let custom = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                     body.merge(custom) { _, customValue in customValue }
                 }
-                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+                req.httpBody = try Self.encodeRequestBody(body)
 
                 let (bytes, response) = try await ChatStore.streamingSession.bytes(for: req)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -2039,6 +2039,12 @@ final class ChatStore: ObservableObject {
     /// The agent ran nothing and left the turn to the chat.
     nonisolated static func agentDeclined(_ meta: [String: Any]?) -> Bool {
         meta?["version"] as? Int == 1 && meta?["outcome"] as? String == "declined"
+    }
+
+    /// Serializes a request body with sorted JSON object keys so nested schemas and
+    /// metadata produce identical bytes within a run and across restarts.
+    nonisolated static func encodeRequestBody(_ body: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
     }
 
     // MARK: auto-compaction
