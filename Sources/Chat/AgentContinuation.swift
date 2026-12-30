@@ -6,5 +6,6 @@ import Foundation
 
 struct PendingAgentContinuation: Identifiable, Equatable {
     let conversationID: UUID
+    let limit: Int
     var id: UUID { conversationID }
 }

@@ -1725,7 +1725,7 @@
   "The JSON is formatted here for readability. Signing uses the exact original bytes; the complete log is shown separately.": "ここでは読みやすさのためJSONを整形しています。署名には元のバイト列をそのまま使います。完全なログは別に表示されます。",
   "The Metal backend uses shared (system) memory on external GPUs, which streams weights over Thunderbolt every op and tanks speed (~0.8 t/s). This forces private VRAM buffers. If you pin an eGPU in the picker above it's automatic; use this when you leave 'Default' and macOS picks the eGPU.": "Metalバックエンドは外付けGPUで共有(システム)メモリを使うため、演算のたびに重みをThunderbolt越しに流し、速度が落ちます(約0.8 t/s)。この項目は専用VRAMバッファーを強制します。上の選択で外付けGPUを指定した場合は自動です。「既定」のままでmacOSが外付けGPUを選ぶ場合に使ってください。",
   "The Tosh agent, the one this chat and the web chat use, also answers /v1/chat/completions clients that do not ask for it with the X-Tosh-Agent: on header, also remotely and without the app. Requests that bring tools of their own (VS Code, agents) or X-Tosh-Agent: off still go to the model as they are. Applies when the server restarts.": "このチャットとWebチャットが使うToshエージェントは、X-Tosh-Agent: on ヘッダーで要求しない /v1/chat/completions のクライアントにも、リモートからでもアプリなしでも応答します。独自のツールを持つ依頼(VS Code、エージェント)や X-Tosh-Agent: off の依頼は、これまでどおりそのままモデルに送られます。サーバーの再起動時に適用されます。",
-  "The agent reached its 8-turn limit. Continue?": "エージェントが8往復の上限に達しました。続けますか?",
+  "The agent reached its %@-turn limit. Continue?": "エージェントが%@往復の上限に達しました。続けますか?",
   "The alias cannot exceed 80 characters.": "名前は80文字までです。",
   "The answer is still being written off screen; jump to the end and follow it again.": "回答はまだ画面の外で書かれています。末尾へ移動して追従し直してください。",
   "The answer was cut at the max tokens limit, so it is incomplete. Raise Max tokens or press Continue.": "最大トークン数で回答が打ち切られたため、不完全です。最大トークン数を増やすか、続けるを押してください。",

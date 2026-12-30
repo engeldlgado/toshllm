@@ -5,14 +5,20 @@
 import SwiftUI
 
 struct AgentContinuationCard: View {
+    let limit: Int
     let continueAction: () -> Void
     let stopAction: () -> Void
     @EnvironmentObject private var loc: Localizer
 
+    static func limitMessage(limit: Int, loc: Localizer) -> String {
+        loc.t("El agente alcanzó el límite de turnos (%@). ¿Continuar?",
+              "The agent reached its %@-turn limit. Continue?",
+              "\(limit)")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label(loc.t("El agente alcanzó el límite de 8 turnos. ¿Continuar?",
-                        "The agent reached its 8-turn limit. Continue?"),
+            Label(Self.limitMessage(limit: limit, loc: loc),
                   systemImage: "arrow.clockwise.circle")
                 .font(.callout)
             HStack {

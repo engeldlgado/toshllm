@@ -427,6 +427,7 @@ private struct AgentRunContext {
     let sampling: ChatSamplingSettings
     let modalities: ModelModalities?
     var remainingTurns: Int
+    var turnLimit: Int
     var tools: [BuiltinToolInfo]
     var workingDirectory: String?
     var mathGuard = MathTurnGuard()
@@ -1476,6 +1477,7 @@ final class ChatStore: ObservableObject {
                 system: system, thinking: thinking, sampling: sampling,
                 modalities: modalities,
                 remainingTurns: agentRun?.remainingTurns ?? agentTurnLimit,
+                turnLimit: agentRun?.turnLimit ?? agentTurnLimit,
                 tools: availableTools, workingDirectory: toolCwd,
                 mathGuard: agentRun?.mathGuard ?? MathTurnGuard(),
                 regrounded: agentRun?.regrounded ?? false, mathRequired: mathRequired)
@@ -1661,7 +1663,7 @@ final class ChatStore: ObservableObject {
     private func beginToolPermissions(conversation id: UUID, context: AgentRunContext) {
         guard context.remainingTurns > 0 else {
             agentContext = context
-            pendingAgentContinuation = PendingAgentContinuation(conversationID: id)
+            pendingAgentContinuation = PendingAgentContinuation(conversationID: id, limit: context.turnLimit)
             return
         }
         agentContext = context
@@ -1723,7 +1725,7 @@ final class ChatStore: ObservableObject {
         context.remainingTurns -= 1
         agentContext = context
         guard context.remainingTurns > 0 else {
-            pendingAgentContinuation = PendingAgentContinuation(conversationID: id)
+            pendingAgentContinuation = PendingAgentContinuation(conversationID: id, limit: context.turnLimit)
             return
         }
         stream(into: conversationIndex, port: context.port, temperature: context.temperature,
@@ -1798,7 +1800,9 @@ final class ChatStore: ObservableObject {
             agentContext = nil
             return
         }
-        context.remainingTurns = Self.configuredAgentTurnLimit
+        let limit = Self.configuredAgentTurnLimit
+        context.remainingTurns = limit
+        context.turnLimit = limit
         agentContext = context
         stream(into: conversationIndex, port: context.port, temperature: context.temperature,
                maxTokens: context.maxTokens, system: context.system, thinking: context.thinking,
@@ -3524,8 +3528,10 @@ struct NativeChatView: View {
     @ViewBuilder
     private func transcript(_ messages: [ChatMessage], newestID: UUID?) -> some View {
         LazyVStack(spacing: 14) {
-            if chat.pendingAgentContinuation?.conversationID == chat.currentID {
+            if let pending = chat.pendingAgentContinuation,
+               pending.conversationID == chat.currentID {
                 AgentContinuationCard(
+                    limit: pending.limit,
                     continueAction: { chat.respondToAgentContinuation(true) },
                     stopAction: { chat.respondToAgentContinuation(false) })
                     .environmentObject(loc)
