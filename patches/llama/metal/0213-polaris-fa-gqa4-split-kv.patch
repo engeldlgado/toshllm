@@ -1,0 +1,335 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index d8fef7e8..d46818ed 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -5412,16 +5412,17 @@ int ggml_metal_op_add_id(ggml_metal_op_t ctx, int idx) {
+ static int64_t ggml_metal_fa_wg_dk128_min_kv_w64(int64_t n_head, int64_t n_head_kv) {
+     static const struct { int64_t n_head, n_head_kv, min_kv; } measured[] = {
+         {  8, 4, 1536 },
+         { 16, 8, 3584 },
+         { 16, 4, 3072 },
+         { 16, 2, 3584 },
+         { 16, 1, 4096 },
+         { 20, 4, 4608 },
++        { 32, 8, 6144 },
+     };
+     for (const auto & m : measured) {
+         if (m.n_head == n_head && m.n_head_kv == n_head_kv) {
+             return m.min_kv;
+         }
+     }
+     return 16384;
+ }
+@@ -5785,17 +5786,17 @@ size_t ggml_metal_op_flash_attn_ext_extra_tmp(const ggml_tensor * op) {
+     GGML_TENSOR_LOCALS(uint64_t, nb2, op->src[2], nb);
+   //GGML_TENSOR_LOCALS( int32_t, ne3, op->src[3], ne);
+   //GGML_TENSOR_LOCALS(uint64_t, nb3, op->src[3], nb);
+ 
+     size_t res = 0;
+ 
+     // note: always reserve the temp buffer to avoid graph reallocations
+     if (true) {
+-        const int64_t nwg = 32;
++        const int64_t nwg = 64;
+         const int64_t ne01_max = std::min(ne01, 32);
+ 
+         // temp buffer for writing the results from each workgroup
+         // - ne20: the size of the Value head
+         // -  + 2: the S and M values for each intermediate result
+         res += ggml_type_size(GGML_TYPE_F32)*(ne01_max*ne02*ne03*nwg*(ne20 + 2));
+     }
+ 
+@@ -6287,17 +6288,17 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             return s ? (int64_t) atoll(s) : (int64_t) -1;
+         }();
+         const int64_t wg_dk64_min_kv = wg_dk64_env >= 0 ? wg_dk64_env
+                                      : (props_dev->simd_width == 64 ? ggml_metal_fa_wg_dk64_min_kv_w64(ne02, ne12) : 0);
+         const bool wg_dk64 = ne00 == 64 && ne20 == 64 && wg_dk128_width_ok &&
+                              wg_dk64_min_kv > 0 && ne11 >= wg_dk64_min_kv;
+         const bool wg_dk128 = (ne00 == 128 && ne20 == 128 && wg_dk128_width_ok &&
+                                wg_dk128_min_kv > 0 && ne11 >= wg_dk128_min_kv) || wg_dk64;
+-        const int fa_amd_nwg =
++        int fa_amd_nwg =
+             (wg_wide_head || wg_dk128) && ne01 == 1 && !has_sinks &&
+             (props_dev->simd_width == 32 || props_dev->simd_width == 64) &&
+             (wg_dk128 || ne11 >= 1024) &&
+             TOSH_ENV("TOSH_FA_WG_DISABLE") == NULL ? 32 : 1;
+ 
+         char fa_amd_wg_pipeline[96];
+         if (fa_amd_nwg > 1) {
+             snprintf(fa_amd_wg_pipeline, sizeof(fa_amd_wg_pipeline), "%s_wg32", fa_amd_pipeline);
+@@ -6333,20 +6334,45 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             const int nwi = props_dev->simd_width;
+             nthi = std::max(nwi, (nthi/nwi)*nwi);
+ 
+             ggml_metal_encoder_dispatch_threadgroups(enc, ne31, ne32, ne33, nthi, 1, 1);
+             ggml_metal_op_concurrency_reset(ctx);
+         }
+ 
+         auto pipeline = ggml_metal_fa_amd_pipeline(lib, fa_amd_nwg > 1 ? fa_amd_wg_pipeline : fa_amd_pipeline);
++        bool is_gqa4_active = false;
++        static const int64_t gqa4_min_kv = []() {
++            const char * env = getenv("TOSH_FA_GQA4_MIN_KV");
++            return env ? std::atoi(env) : 7168;
++        }();
++        const bool try_gqa4 = props_dev->is_polaris && ne00 == 128 && ne20 == 128 &&
++                              ne01 == 1 && (ne02 == ne12 * 4) && fa_amd_nwg >= 32 && !amd_sparse &&
++                              ne11 >= gqa4_min_kv &&
++                              TOSH_ENV("TOSH_FA_GQA4_DISABLE") == nullptr;
++        if (try_gqa4) {
++            const int gqa_nwg = (ne11 >= 4096) ? 64 : 32;
++            const char * ks = ggml_metal_fa_amd_type_suffix(op->src[1]->type);
++            const char * vs = ggml_metal_fa_amd_type_suffix(op->src[2]->type);
++            if (ks && vs) {
++                char gqa4_pipeline[96];
++                snprintf(gqa4_pipeline, sizeof(gqa4_pipeline), "kernel_flash_attn_ext_vec_gqa4_amd_dk128_k%s_v%s_w64_wg%d", ks, vs, gqa_nwg);
++                auto gqa_pipe = ggml_metal_fa_amd_pipeline(lib, gqa4_pipeline);
++                if (gqa_pipe.pipeline) {
++                    pipeline = gqa_pipe;
++                    fa_amd_nsg = 1;
++                    fa_amd_nwg = gqa_nwg;
++                    is_gqa4_active = true;
++                }
++            }
++        }
+         // 32 KB of threadgroup memory (GCN 1.0) does not hold the 64-lane kernel; its twin
+         // with half the simdgroups does. TOSH_FA_AMD_LDS32=1 takes the twin on any wave64 card.
+         static const bool lds32_force = TOSH_ENV("TOSH_FA_AMD_LDS32") != NULL;
+-        if ((!pipeline.pipeline || lds32_force) && props_dev->simd_width == 64) {
++        if (!is_gqa4_active && (!pipeline.pipeline || lds32_force) && props_dev->simd_width == 64) {
+             char lds_pipeline[112];
+             snprintf(lds_pipeline, sizeof(lds_pipeline), "%s_lds32", fa_amd_nwg > 1 ? fa_amd_wg_pipeline : fa_amd_pipeline);
+             auto lds = ggml_metal_fa_amd_pipeline(lib, lds_pipeline);
+             if (lds.pipeline) {
+                 pipeline = lds;
+                 fa_amd_nsg /= 2;
+             }
+         }
+@@ -6369,31 +6395,33 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, bid_src1, 2);
+         ggml_metal_encoder_set_buffer  (enc, bid_src2, 3);
+         ggml_metal_encoder_set_buffer  (enc, bid_src3, 4);
+         ggml_metal_encoder_set_buffer  (enc, bid_src4, 5);
+         ggml_metal_encoder_set_buffer  (enc, bid_pad,  6);
+         ggml_metal_encoder_set_buffer  (enc, fa_amd_nwg > 1 ? bid_tmp : bid_dst, 7);
+         ggml_metal_encoder_set_buffer  (enc, bid_amd_idx, 8);
+ 
+-        ggml_metal_encoder_dispatch_threadgroups(enc, ne01, ne02, ne03*fa_amd_nwg, props_dev->simd_width, fa_amd_nsg, 1);
++        const int dispatch_heads = is_gqa4_active ? ne12 : ne02;
++        ggml_metal_encoder_dispatch_threadgroups(enc, ne01, dispatch_heads, ne03*fa_amd_nwg, props_dev->simd_width, fa_amd_nsg, 1);
+ 
+         if (fa_amd_nwg > 1) {
+             ggml_metal_op_concurrency_reset(ctx);
+ 
+             ggml_metal_kargs_flash_attn_ext_vec_reduce args0 = { (int32_t) (ne1*ne2*ne3) };
+ 
+             auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, fa_amd_nwg);
+ 
+             ggml_metal_encoder_set_pipeline(enc, pipeline0);
+             ggml_metal_encoder_set_bytes   (enc, &args0, sizeof(args0), 0);
+             ggml_metal_encoder_set_buffer  (enc, bid_tmp, 1);
+             ggml_metal_encoder_set_buffer  (enc, bid_dst, 2);
+ 
+-            ggml_metal_encoder_dispatch_threadgroups(enc, ne1*ne2*ne3, 1, 1, 32*fa_amd_nwg, 1, 1);
++            const int nth_reduce = std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline0), 32*fa_amd_nwg);
++            ggml_metal_encoder_dispatch_threadgroups(enc, ne1*ne2*ne3, 1, 1, nth_reduce, 1, 1);
+         }
+ 
+         return 1;
+         }
+     }
+ 
+     // The generic Metal kernels below need K and V to share a type.
+     GGML_ASSERT(op->src[1]->type == op->src[2]->type);
+diff --git a/ggml/src/ggml-metal/kernels/fa.metal b/ggml/src/ggml-metal/kernels/fa.metal
+index 6d39c7cc..2a5326cc 100644
+--- a/ggml/src/ggml-metal/kernels/fa.metal
++++ b/ggml/src/ggml-metal/kernels/fa.metal
+@@ -1261,8 +1261,187 @@ typedef decltype(kernel_lightning_indexer_amd<half4x4, 1, dequantize_f16>) kerne
+ template [[host_name("kernel_lightning_indexer_amd_f32")]]  kernel kernel_lightning_indexer_amd_t kernel_lightning_indexer_amd<float4x4,   1, dequantize_f32>;
+ template [[host_name("kernel_lightning_indexer_amd_f16")]]  kernel kernel_lightning_indexer_amd_t kernel_lightning_indexer_amd<half4x4,    1, dequantize_f16>;
+ template [[host_name("kernel_lightning_indexer_amd_q4_0")]] kernel kernel_lightning_indexer_amd_t kernel_lightning_indexer_amd<block_q4_0, 2, dequantize_q4_0>;
+ template [[host_name("kernel_lightning_indexer_amd_q4_1")]] kernel kernel_lightning_indexer_amd_t kernel_lightning_indexer_amd<block_q4_1, 2, dequantize_q4_1>;
+ template [[host_name("kernel_lightning_indexer_amd_q5_0")]] kernel kernel_lightning_indexer_amd_t kernel_lightning_indexer_amd<block_q5_0, 2, dequantize_q5_0>;
+ template [[host_name("kernel_lightning_indexer_amd_q5_1")]] kernel kernel_lightning_indexer_amd_t kernel_lightning_indexer_amd<block_q5_1, 2, dequantize_q5_1>;
+ template [[host_name("kernel_lightning_indexer_amd_q8_0")]] kernel kernel_lightning_indexer_amd_t kernel_lightning_indexer_amd<block_q8_0, 2, dequantize_q8_0>;
+ template [[host_name("kernel_lightning_indexer_amd_f8_e4m3")]] kernel kernel_lightning_indexer_amd_t kernel_lightning_indexer_amd<block_f8_e4m3, 2, dequantize_f8_e4m3>;
++
++// GQA 4:1 Specialized Vector Kernel Architecture 0095B for AMD wave64 (Polaris/Vega)
++// 1 wave64 (64 threads) split into 2 cooperative 32-lane subwaves (subwave 0 and subwave 1).
++// Subwave 0 processes token ic; subwave 1 processes token ic + NWG.
++// Vectorized 64-bit loads (half4 / float4) eliminate memory stalls.
++// 5-step ds_swizzle_b32 (simd_shuffle_xor 16, 8, 4, 2, 1) intra-subwave reduction: 0 LDS, 0 barriers!
++// Fast 1/1 rate exp2(x * 1.44269504f) on Polaris ALU.
++// Cross-subwave merge via simd_shuffle_xor(val, 32): 0 LDS, 0 barriers!
++template<typename k_t, typename v_t, bool is_q8, short NWG>
++[[max_total_threads_per_threadgroup(64)]]
++kernel void kernel_flash_attn_ext_vec_gqa4_amd_w64_impl(
++        constant ggml_metal_kargs_flash_attn_ext_amd & args [[buffer(0)]],
++        device const char * q     [[buffer(1)]],
++        device const char * k     [[buffer(2)]],
++        device const char * v     [[buffer(3)]],
++        device const char * mask  [[buffer(4)]],
++        device const char * sinks [[buffer(5)]],
++        device const char * pad   [[buffer(6)]],
++        device       char * dst   [[buffer(7)]],
++        device const int  * idx   [[buffer(8)]],
++        uint3  tgpig [[threadgroup_position_in_grid]],
++        ushort tiisg [[thread_index_in_simdgroup]],
++        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
++
++    constexpr short DV  = 128;
++    constexpr short DV4 = DV/4; // 32
++    constexpr float log2e = 1.4426950408889634f;
++
++    const int iq1   = tgpig[0];              // query token (0 in decode)
++    const int ikv2  = tgpig[1];              // KV head index (0..ne_12_2 - 1)
++    const int iq3   = tgpig[2]/NWG;          // batch
++    const short iwg = tgpig[2]%NWG;          // split index (0..31)
++    const int ikv3  = iq3 / (args.ne03 / args.ne_12_3);
++
++    const int q_head_base = ikv2 * 4;
++
++    const ushort subwave_id = tiisg / 32;     // 0 for lanes 0..31, 1 for lanes 32..63
++    const ushort lane       = tiisg % 32;     // 0..31 within subwave
++
++    // For DK = 128, 32 lanes in subwave cover 32 * 4 = 128 dimensions.
++    // Each lane holds float4 of Q for each of the 4 heads.
++    float4 q_vec[4];
++    #pragma unroll
++    for (int g = 0; g < 4; ++g) {
++        const int q_head = q_head_base + g;
++        device const float4 * q_ptr = (device const float4 *)(q + iq1*args.nb01 + q_head*args.nb02 + iq3*args.nb03);
++        q_vec[g] = q_ptr[lane];
++    }
++
++    device const half * pm[4];
++    if (args.has_mask) {
++        #pragma unroll
++        for (int g = 0; g < 4; ++g) {
++            const int q_head = q_head_base + g;
++            pm[g] = (device const half *)(mask + iq1*args.nb31 + (q_head % args.ne32)*args.nb32 + (iq3 % args.ne33)*args.nb33);
++        }
++    }
++
++    device const char * kp = k + ikv2*args.nb12 + ikv3*args.nb13;
++    device const char * vp = v + ikv2*args.nb22 + ikv3*args.nb23;
++
++    float4 acc[4] = { float4(0.0f), float4(0.0f), float4(0.0f), float4(0.0f) };
++    float  m[4]   = { -1.0e30f, -1.0e30f, -1.0e30f, -1.0e30f };
++    float  d[4]   = { 0.0f, 0.0f, 0.0f, 0.0f };
++
++    const int n_kv = args.ne11;
++
++    // 2-subwave unroll: subwave 0 processes token (j), subwave 1 processes token (j + NWG).
++    // Loop advances by 2 * NWG per iteration.
++    for (int j = iwg; j < n_kv; j += NWG * 2) {
++        const int token_idx = j + subwave_id * NWG;
++        const bool valid = (token_idx < n_kv);
++
++        float4 kval = float4(0.0f);
++        float4 vval = float4(0.0f);
++
++        if (valid) {
++            if (is_q8) {
++                device const block_q8_0 * kb = (device const block_q8_0 *)(kp + (uint64_t)token_idx * args.nb11);
++                device const block_q8_0 * vb = (device const block_q8_0 *)(vp + (uint64_t)token_idx * args.nb21);
++                const short b_idx = lane / 8;
++                const short q_idx = (lane % 8) * 4;
++                const float kd = float(kb[b_idx].d);
++                const float vd = float(vb[b_idx].d);
++                kval = float4(kb[b_idx].qs[q_idx + 0], kb[b_idx].qs[q_idx + 1],
++                              kb[b_idx].qs[q_idx + 2], kb[b_idx].qs[q_idx + 3]) * kd;
++                vval = float4(vb[b_idx].qs[q_idx + 0], vb[b_idx].qs[q_idx + 1],
++                              vb[b_idx].qs[q_idx + 2], vb[b_idx].qs[q_idx + 3]) * vd;
++            } else {
++                device const half4 * kp_row = (device const half4 *)(kp + (uint64_t)token_idx * args.nb11);
++                device const half4 * vp_row = (device const half4 *)(vp + (uint64_t)token_idx * args.nb21);
++                kval = float4(kp_row[lane]);
++                vval = float4(vp_row[lane]);
++            }
++        }
++
++        #pragma unroll
++        for (int g = 0; g < 4; ++g) {
++            float p = valid ? dot(q_vec[g], kval) : 0.0f;
++
++            // 5-step ds_swizzle_b32 intra-subwave reduction (lanes 0..31 and lanes 32..63 independent)
++            p += simd_shuffle_xor(p, 16);
++            p += simd_shuffle_xor(p, 8);
++            p += simd_shuffle_xor(p, 4);
++            p += simd_shuffle_xor(p, 2);
++            p += simd_shuffle_xor(p, 1);
++
++            const float mv = (args.has_mask && valid) ? (float)pm[g][token_idx] : 0.0f;
++            const bool msk = (!valid) || (mv <= -1e30f);
++            const float ps = p * args.scale;
++            const float pp = (args.logit_softcap != 0.0f ? args.logit_softcap * precise::tanh(ps) : ps) + mv;
++            const float nm = msk ? m[g] : max(m[g], pp);
++            const float corr = exp2((m[g] - nm) * log2e);
++            const float w    = msk ? 0.0f : exp2((pp - nm) * log2e);
++
++            d[g]   = d[g] * corr + w;
++            m[g]   = nm;
++            acc[g] = acc[g] * corr + w * vval;
++        }
++    }
++
++    // Cooperative cross-subwave merge across the 32-lane boundary (0 LDS, 0 barriers)
++    #pragma unroll
++    for (int g = 0; g < 4; ++g) {
++        float m_other = simd_shuffle_xor(m[g], 32);
++        float d_other = simd_shuffle_xor(d[g], 32);
++        float4 acc_other = float4(
++            simd_shuffle_xor(acc[g].x, 32),
++            simd_shuffle_xor(acc[g].y, 32),
++            simd_shuffle_xor(acc[g].z, 32),
++            simd_shuffle_xor(acc[g].w, 32)
++        );
++
++        float max_m = max(m[g], m_other);
++        float c_self  = (d[g] > 0.0f)     ? exp2((m[g] - max_m) * log2e) : 0.0f;
++        float c_other = (d_other > 0.0f)  ? exp2((m_other - max_m) * log2e) : 0.0f;
++
++        d[g]   = d[g] * c_self + d_other * c_other;
++        m[g]   = max_m;
++        acc[g] = acc[g] * c_self + acc_other * c_other;
++    }
++
++    // Output write: Subwave 0 writes the merged result to dst in the format expected by vec_reduce
++    if (subwave_id == 0) {
++        const int64_t nrows = (int64_t) args.ne1 * args.ne2 * args.ne3;
++
++        #pragma unroll
++        for (int g = 0; g < 4; ++g) {
++            const int q_head = q_head_base + g;
++            const int64_t rid = (int64_t) iq3 * args.ne2 * args.ne1 + q_head + (int64_t) iq1 * args.ne1;
++
++            device float4 * htmp4 = (device float4 *) dst + (uint64_t) rid * DV4 * NWG;
++            htmp4[lane * NWG + iwg] = acc[g];
++
++            if (lane == 0) {
++                device float * ss = (device float *) dst + (uint64_t) nrows * DV * NWG;
++                ss[rid * (2 * NWG) + 2 * iwg + 0] = d[g];
++                ss[rid * (2 * NWG) + 2 * iwg + 1] = m[g];
++            }
++        }
++    }
++}
++
++typedef decltype(kernel_flash_attn_ext_vec_gqa4_amd_w64_impl<half, half, false, 32>) flash_attn_ext_vec_gqa4_amd_w64_wg32_t;
++typedef decltype(kernel_flash_attn_ext_vec_gqa4_amd_w64_impl<half, half, false, 64>) flash_attn_ext_vec_gqa4_amd_w64_wg64_t;
++
++// Split-KV NWG = 32
++template [[host_name("kernel_flash_attn_ext_vec_gqa4_amd_dk128_kf16_vf16_w64_wg32")]]
++kernel flash_attn_ext_vec_gqa4_amd_w64_wg32_t kernel_flash_attn_ext_vec_gqa4_amd_w64_impl<half, half, false, 32>;
++
++template [[host_name("kernel_flash_attn_ext_vec_gqa4_amd_dk128_kq8_0_vq8_0_w64_wg32")]]
++kernel flash_attn_ext_vec_gqa4_amd_w64_wg32_t kernel_flash_attn_ext_vec_gqa4_amd_w64_impl<block_q8_0, block_q8_0, true, 32>;
++
++// Split-KV NWG = 64
++template [[host_name("kernel_flash_attn_ext_vec_gqa4_amd_dk128_kf16_vf16_w64_wg64")]]
++kernel flash_attn_ext_vec_gqa4_amd_w64_wg64_t kernel_flash_attn_ext_vec_gqa4_amd_w64_impl<half, half, false, 64>;
++
++template [[host_name("kernel_flash_attn_ext_vec_gqa4_amd_dk128_kq8_0_vq8_0_w64_wg64")]]
++kernel flash_attn_ext_vec_gqa4_amd_w64_wg64_t kernel_flash_attn_ext_vec_gqa4_amd_w64_impl<block_q8_0, block_q8_0, true, 64>;
