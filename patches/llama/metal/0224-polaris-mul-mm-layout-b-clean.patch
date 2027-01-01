@@ -1,0 +1,109 @@
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_w64.metal b/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
+index 64a7b927..6a56bd3a 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
+@@ -1086,18 +1086,19 @@ static inline void mw_tile(
+     const int i12 = im % args.ne12;
+     const int i13 = im / args.ne12;
+ 
+     const uint64_t off0 = (uint64_t) (i12/args.r2)*args.nb02 + (uint64_t) (i13/args.r3)*args.nb03;
+     device const char * wbase = src0 + off0;
+     device const char * abase = src1 + (uint64_t) args.nb13*i13 + (uint64_t) args.nb12*i12;
+ 
+     const int lane  = tiitg;
+-    const int row0  = 8*(lane >> 3);
+-    const int col0  = MW_NCOLS*(lane & 7);
++    const int tx    = lane & 7;
++    const int ty    = lane >> 3;
++    const int row0  = 8*ty;
+     const int bkg   = 4*(lane & (MW_KGRP - 1));
+     const int bcol0 = lane / MW_KGRP;
+ 
+     const int  grow  = min(r0 + lane, ne0 - 1);
+     const bool rowok = (r0 + lane) < ne0;
+     device const char * wrow = wbase + (uint64_t) grow*args.nb01;
+ 
+     threadgroup float * sa = shmem;
+@@ -1135,54 +1136,63 @@ static inline void mw_tile(
+             else    mw_load_a<QT>(wrow, (i + 1)*MW_KT, rowok, dsc, dbia, qa);
+             mw_load_b(abase, args.nb11, r1, (i + 1)*MW_KT, bcol0, bkg, ne1, bq);
+         }
+ 
+         #pragma unroll
+         for (int k = 0; k < MW_KT; k++) {
+             const float4 av_lo = *(threadgroup const float4 *) (sa + k*64 + row0);
+             const float4 av_hi = *(threadgroup const float4 *) (sa + k*64 + row0 + 4);
+-            #pragma unroll
+-            for (int g = 0; g < MW_NCOLS/4; g++) {
+-                const float4 b = *(threadgroup const float4 *) (sb + k*MW_TW + col0 + 4*g);
+-                acc_lo[4*g + 0] += av_lo*b.x;  acc_hi[4*g + 0] += av_hi*b.x;
+-                acc_lo[4*g + 1] += av_lo*b.y;  acc_hi[4*g + 1] += av_hi*b.y;
+-                acc_lo[4*g + 2] += av_lo*b.z;  acc_hi[4*g + 2] += av_hi*b.z;
+-                acc_lo[4*g + 3] += av_lo*b.w;  acc_hi[4*g + 3] += av_hi*b.w;
+-            }
++            const float4 b0 = *(threadgroup const float4 *) (sb + k*MW_TW + 4*tx);
++            const float4 b1 = *(threadgroup const float4 *) (sb + k*MW_TW + 4*tx + 32);
++
++            acc_lo[0] += av_lo * b0.x;  acc_hi[0] += av_hi * b0.x;
++            acc_lo[1] += av_lo * b0.y;  acc_hi[1] += av_hi * b0.y;
++            acc_lo[2] += av_lo * b0.z;  acc_hi[2] += av_hi * b0.z;
++            acc_lo[3] += av_lo * b0.w;  acc_hi[3] += av_hi * b0.w;
++            acc_lo[4] += av_lo * b1.x;  acc_hi[4] += av_hi * b1.x;
++            acc_lo[5] += av_lo * b1.y;  acc_hi[5] += av_hi * b1.y;
++            acc_lo[6] += av_lo * b1.z;  acc_hi[6] += av_hi * b1.z;
++            acc_lo[7] += av_lo * b1.w;  acc_hi[7] += av_hi * b1.w;
+         }
+ 
+         if (more) {
+             simdgroup_barrier(mem_flags::mem_threadgroup);
+             if (SP) mw_decode_a4(rawH, rawV, (i + 1)*MW_KT, rowok, dsc, dbia, qa);
+             mw_store_a(sa, qa, lane, dsc, dbia);
+             mw_store_b(sb, bq, bkg, bcol0);
+             simdgroup_barrier(mem_flags::mem_threadgroup);
+         }
+     }
+ 
+     device float * D = (device float *) dst + (int64_t) im*ne1*ne0 + r0;
+     #pragma unroll
+-    for (int c = 0; c < MW_NCOLS; c++) {
+-        const int col = r1 + col0 + c;
+-        if (col >= ne1) continue;
+-        #pragma unroll
+-        for (int r = 0; r < 4; r++) {
+-            const int row = row0 + r;
+-            if (r0 + row < ne0) D[row + (int64_t) col*ne0] = acc_lo[c][r];
+-        }
++    for (int g = 0; g < 2; g++) {
++        const int col_base = r1 + 4*tx + 32*g;
+         #pragma unroll
+-        for (int r = 0; r < 4; r++) {
+-            const int row = row0 + 4 + r;
+-            if (r0 + row < ne0) D[row + (int64_t) col*ne0] = acc_hi[c][r];
++        for (int j = 0; j < 4; j++) {
++            const int col = col_base + j;
++            if (col >= ne1) continue;
++            const int c_acc = 4*g + j;
++            #pragma unroll
++            for (int r = 0; r < 4; r++) {
++                const int row = row0 + r;
++                if (r0 + row < ne0) D[row + (int64_t) col*ne0] = acc_lo[c_acc][r];
++            }
++            #pragma unroll
++            for (int r = 0; r < 4; r++) {
++                const int row = row0 + 4 + r;
++                if (r0 + row < ne0) D[row + (int64_t) col*ne0] = acc_hi[c_acc][r];
++            }
+         }
+     }
+ }
+ 
+ #define MW_KERNEL(NAME, QT)                                                         \
++[[max_total_threads_per_threadgroup(64)]]                                           \
+ kernel void NAME(                                                                   \
+         constant ggml_metal_kargs_mul_mm & args,                                    \
+         device const char * src0,                                                   \
+         device const char * src1,                                                   \
+         device       char * dst,                                                    \
+         threadgroup  char * shmem [[threadgroup(0)]],                               \
+         uint3  tgpig[[threadgroup_position_in_grid]],                               \
+         uint3  tgpg[[threadgroups_per_grid]],                                       \
