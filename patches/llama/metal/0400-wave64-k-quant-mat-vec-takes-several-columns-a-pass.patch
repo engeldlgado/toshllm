@@ -1,0 +1,1600 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 7812357e2..4b6fd8acc 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1693,16 +1693,176 @@ int ggml_metal_mv_nc2_rows(ggml_type type, int simd_width, int ne11, int ne01, i
+         case GGML_TYPE_IQ3_XXS: return w64 ? nc2_probe() : 8;
+         // 64 lanes only gain on matrices of few rows, with two rows per simdgroup
+         case GGML_TYPE_Q5_K: return w64 ? (nc2_probe() ? nc2_probe() : (ne11 == 2 && ne01 <= 5120 ? 2 : 0)) : 4;
+         case GGML_TYPE_Q6_K: return w64 ? nc2_probe() : (ne11 == 2 ? 2 : 0);
+         default: return 0;
+     }
+ }
+ 
++// q4_K on 64 lanes: the dequant-once mat-vec takes up to ten columns per pass. Returns the columns per pass, 0 when another kernel serves the op.
++// Measured on a Vega II against the batched kernels and the matmul tile; see the thresholds below.
++// TOSH_Q4K_DQ=NC,NR0,NQ[,MAX[,CS]] forces one shape up to MAX columns, for measuring (CS 2 is the one-column kernel that scales sums). TOSH_Q4K_DQ_DISABLE turns it off, TOSH_Q4K_DQ1_DISABLE only the one-column case.
++int ggml_metal_mv_q4k_dq(ggml_type type, int simd_width, int ne11, int ne01, int ne00, int * nr0, int * nq, int * cs) {
++    static const bool disabled = TOSH_ENV("TOSH_Q4K_DQ_DISABLE") != nullptr;
++    if (disabled || type != GGML_TYPE_Q4_K || simd_width != 64 || ne00 % 256 != 0) {
++        return 0;
++    }
++    struct dq_shape { int nc, nr0, nq, max, cs; };
++    static const dq_shape forced = []() {
++        dq_shape f = { 0, 4, 8, 16, 1 };
++        if (const char * e = TOSH_ENV("TOSH_Q4K_DQ")) {
++            sscanf(e, "%d,%d,%d,%d,%d", &f.nc, &f.nr0, &f.nq, &f.max, &f.cs);
++        }
++        return f;
++    }();
++    if (forced.nc > 0) {
++        if (ne11 > forced.max || (ne11 < 2 && forced.nc != 1)) {
++            return 0;
++        }
++        *nr0 = forced.nr0;
++        *nq  = forced.nq;
++        *cs  = forced.cs;
++        return forced.nc;
++    }
++
++    *cs = 1;
++
++    if (ne11 == 1) {
++        static const bool one_off = TOSH_ENV("TOSH_Q4K_DQ1_DISABLE") != nullptr;
++        if (one_off) {
++            return 0;
++        }
++        // eight rows per wave need enough rows to fill the card, and with many more rows than that the kernel that scales sums is ahead
++        static const bool rs_off = TOSH_ENV("TOSH_Q4K_RS_DISABLE") != nullptr;
++        *nq  = 16;
++        *nr0 = ne01 >= 2048 ? 8 : 4;
++        *cs  = ne01 >= 6144 && !rs_off ? 2 : 1;
++        return 1;
++    }
++
++    // the matmul tile costs the same from 13 to 32 columns and fills the card only with many rows
++    const int max_cols = ne01 <= 4096 ? 24 : (ne01 <= 8192 ? 16 : 12);
++    if (ne11 > max_cols) {
++        return 0;
++    }
++
++    const int n_pass = (ne11 + 9)/10;
++    *nq  = 8;
++    *nr0 = 4;
++    return (ne11 + n_pass - 1)/n_pass;
++}
++
++// the same mat-vec for q5_K, q6_K and iq4_xs on 64 lanes. Returns the columns per pass, 0 when another kernel serves the op.
++// Measured on a Vega II against the stock routes on the weight shapes of a 5120-wide model.
++// TOSH_KQ_DQ=NC,NR0[,MAX[,NQ]] forces one shape up to MAX columns, for measuring. TOSH_KQ_DQ_DISABLE turns it off, TOSH_KQ_DQ1_DISABLE only the one-column case.
++int ggml_metal_mv_kq_dq(ggml_type type, int simd_width, int ne11, int ne01, int ne00, int * nr0, int * nq) {
++    static const bool disabled = TOSH_ENV("TOSH_KQ_DQ_DISABLE") != nullptr;
++    if (disabled || simd_width != 64 || ne00 % 256 != 0 ||
++        (type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K && type != GGML_TYPE_IQ4_XS)) {
++        return 0;
++    }
++    struct kq_shape { int nc, nr0, max, nq; };
++    static const kq_shape forced = []() {
++        kq_shape f = { 0, 4, 16, 8 };
++        if (const char * e = TOSH_ENV("TOSH_KQ_DQ")) {
++            sscanf(e, "%d,%d,%d,%d", &f.nc, &f.nr0, &f.max, &f.nq);
++        }
++        return f;
++    }();
++    if (forced.nc > 0) {
++        if (ne11 > forced.max || (ne11 < 2 && forced.nc != 1)) {
++            return 0;
++        }
++        *nr0 = forced.nr0;
++        *nq  = type == GGML_TYPE_Q6_K ? forced.nq : 8;
++        return forced.nc;
++    }
++
++    *nq  = 8;
++    *nr0 = 4;
++
++    if (ne11 == 1) {
++        // one column: ahead of the stock kernels for q5_K and iq4_xs once the rows fill the card, level or behind for q6_K
++        static const bool one_off = TOSH_ENV("TOSH_KQ_DQ1_DISABLE") != nullptr;
++        return !one_off && type != GGML_TYPE_Q6_K && ne01 >= 4096 ? 1 : 0;
++    }
++
++    // the same hand-over to the matmul tile as q4_K
++    const int max_cols = ne01 <= 4096 ? 24 : (ne01 <= 8192 ? 16 : 12);
++    if (ne11 > max_cols) {
++        return 0;
++    }
++
++    // q5_K slows down sharply past six columns per pass, the other two take ten
++    const int pass_cols = type == GGML_TYPE_Q5_K ? 6 : 10;
++    const int n_pass    = (ne11 + pass_cols - 1)/pass_cols;
++    return (ne11 + n_pass - 1)/n_pass;
++}
++
++// q4_K, q5_K, q6_K and iq4_xs on 64 lanes with the activations as halves: a lane reads its activations of a column in one load and the 8 products of a block sum in halves.
++// Returns the columns per pass and the rows a lane holds, 0 when another kernel serves the op. The op keeps the halves after its data (ggml_metal_op_mul_mat_extra_hq).
++// Vega II, weight shapes of 5120- and 6656-wide models: 1.2x to 1.7x the float mat-vec from 4 to 12 columns, level with it at 2, and ahead of the GEMM tile up to the column counts below.
++// TOSH_Q4K_HQ=NC,MIN,MAX[,NR0] forces NC columns per pass from MIN to MAX columns for q4_K, TOSH_KQ_HQ the same for the other three. TOSH_Q4K_HQ_DISABLE turns all of it off.
++int ggml_metal_mv_hq(const ggml_tensor * op, int simd_width, int * nr0) {
++    static const bool disabled = TOSH_ENV("TOSH_Q4K_HQ_DISABLE") != nullptr;
++    const ggml_tensor * a = op->src[0];
++    const ggml_tensor * b = op->src[1];
++    const bool q4 = a->type == GGML_TYPE_Q4_K;
++    const bool kq = a->type == GGML_TYPE_Q5_K || a->type == GGML_TYPE_Q6_K || a->type == GGML_TYPE_IQ4_XS;
++    if (disabled || simd_width != 64 || !(q4 || kq) || b->type != GGML_TYPE_F32 ||
++        a->ne[0] % 256 != 0 || a->ne[2] != 1 || a->ne[3] != 1 || b->ne[2] != 1 || b->ne[3] != 1 ||
++        b->nb[0] != sizeof(float) || ggml_is_transposed(a) || ggml_is_transposed(b) ||
++        ggml_nbytes(a) >= (1ull << 32) || ggml_nbytes(b) >= (1ull << 32)) {
++        return 0;
++    }
++    struct hq_shape { int nc, min, max, nr0; };
++    static const auto parse = [](const char * e) {
++        hq_shape f = { 0, 0, 0, 0 };
++        if (e) {
++            sscanf(e, "%d,%d,%d,%d", &f.nc, &f.min, &f.max, &f.nr0);
++        }
++        return f;
++    };
++    static const hq_shape forced_q4 = parse(TOSH_ENV("TOSH_Q4K_HQ"));
++    static const hq_shape forced_kq = parse(TOSH_ENV("TOSH_KQ_HQ"));
++    const hq_shape & forced = q4 ? forced_q4 : forced_kq;
++    const int     ne11 = (int) b->ne[1];
++    const int64_t ne01 = a->ne[1];
++
++    hq_shape sh;
++    if (forced.nc > 0) {
++        sh = forced;
++    } else if (ne01 < 2048) {
++        // few rows: the float mat-vec is as fast up to its 24 columns, past them the tile costs 4x to 9x this
++        sh = { 12, 25, 64, 0 };
++    } else if (q4) {
++        sh = { 12, 3, ne01 > 8192 ? 22 : (ne01 > 4096 ? 32 : 48), 0 };
++    } else {
++        // the tile of these types is slower than the q4_K one, so it takes over later
++        sh = { 12, a->type == GGML_TYPE_Q6_K ? 2 : 3, ne01 > 8192 ? 24 : 40, 0 };
++    }
++    if (sh.nc < 2 || sh.nc > 12 || ne11 < MAX(2, sh.min) || ne11 > sh.max) {
++        return 0;
++    }
++
++    const int n_pass = (ne11 + sh.nc - 1)/sh.nc;
++    const int nc     = (ne11 + n_pass - 1)/n_pass;
++
++    // rows a lane holds, by columns per pass: the registers of a wave set how many waves a SIMD keeps in flight, so the best count moves with the columns and the type
++    static const int rows_q4[13]  = { 0, 0, 4, 4, 3, 3, 4, 4, 3, 3, 3, 5, 4 };
++    static const int rows_q5[13]  = { 0, 0, 4, 4, 3, 4, 4, 4, 3, 3, 5, 5, 4 };
++    static const int rows_iq4[13] = { 0, 0, 4, 4, 3, 4, 4, 4, 5, 3, 5, 5, 5 };
++    static const int rows_q6[13]  = { 0, 0, 4, 4, 3, 4, 4, 5, 5, 5, 5, 5, 4 };
++    const int * rows = q4 ? rows_q4 : (a->type == GGML_TYPE_Q5_K ? rows_q5 : (a->type == GGML_TYPE_IQ4_XS ? rows_iq4 : rows_q6));
++    *nr0 = sh.nr0 >= 3 && sh.nr0 <= 6 ? sh.nr0 : rows[nc];
++
++    return nc;
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_metal_library_t lib, const ggml_tensor * op) {
+     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+ 
+     char base[256];
+     char name[256];
+ 
+     int nsg = 0; // number of simdgroups
+@@ -2251,16 +2411,56 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+         suffix = nc_sfx;
+         // q4_K and q5_K have a 64-lane twin; the others run their one kernel at either width
+         w64 = simd_width == 64 && (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q5_K);
+         if (const char * sg = TOSH_ENV("TOSH_MV_NC2_SG")) {
+             nsg = atoi(sg);
+         }
+     }
+ 
++    if (int dq_nr0 = 0, dq_nq = 0, dq_cs = 0; tsrc1 == GGML_TYPE_F32) {
++        if (const int nc = ggml_metal_mv_q4k_dq(tsrc0, simd_width, ne11, ne01, ne00, &dq_nr0, &dq_nq, &dq_cs); nc > 0) {
++            nr0 = dq_nr0;
++            nr1 = nc;
++            nsg = 1;
++            static thread_local char dq_sfx[32];
++            snprintf(dq_sfx, sizeof(dq_sfx), "_%s%d_c%d_r%d", dq_cs == 2 ? "rs" : (dq_cs ? "ds" : "dq"), dq_nq, nc, dq_nr0);
++            suffix = dq_sfx;
++            w64 = true;
++        }
++    }
++
++    if (int kq_nr0 = 0, kq_nq = 8; tsrc1 == GGML_TYPE_F32) {
++        if (const int nc = ggml_metal_mv_kq_dq(tsrc0, simd_width, ne11, ne01, ne00, &kq_nr0, &kq_nq); nc > 0) {
++            nr0 = kq_nr0;
++            nr1 = nc;
++            nsg = 1;
++            static thread_local char kq_sfx[32];
++            snprintf(kq_sfx, sizeof(kq_sfx), "_ds%d_c%d_r%d", kq_nq, nc, kq_nr0);
++            suffix = kq_sfx;
++            w64 = true;
++            smem = 64*sizeof(float);
++        }
++    }
++
++    if (int hq_nr0 = 0; props->wave64_decode) {
++        if (const int nc = ggml_metal_mv_hq(op, simd_width, &hq_nr0); nc > 0) {
++            nr0 = hq_nr0;
++            nr1 = nc;
++            nsg = 1;
++            static thread_local char hq_sfx[32];
++            snprintf(hq_sfx, sizeof(hq_sfx), "_hq8_c%d_r%d", nc, hq_nr0);
++            suffix = hq_sfx;
++            w64 = true;
++            if (tsrc0 != GGML_TYPE_Q4_K) {
++                smem = 64*sizeof(float);
++            }
++        }
++    }
++
+     char sfx[64];
+     if (w64) {
+         snprintf(sfx, sizeof(sfx), "%s_w64", suffix);
+         suffix = sfx;
+     }
+ 
+     snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_metal_tname_pair(lib, tsrc0, tsrc1), ggml_type_name(tsrc1), suffix);
+     const bool mxfp4_lut = ggml_metal_mxfp4_lut(lib, tsrc0);
+@@ -2681,16 +2881,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+     }
+     if (id_w64) {
+         // one wave per threadgroup, and the twins carry no suffix of their own. The rows go
+         // in before the block below, so the shared buffer is sized for the rows actually used.
+         nsg = 1;
+         suffix = "";
+     }
+ 
++    // q5_K and iq4_xs experts through the decode-once kernel, four rows per wave: measured on a Vega II with eight experts of 256,
++    // 2048x512 q5_K and 512x2048 iq4_xs. TOSH_KQ_DQ_ID picks the rows (2, 4 or 8), 0 keeps the kernels above.
++    if (id_w64 && (tsrc0 == GGML_TYPE_Q5_K || tsrc0 == GGML_TYPE_IQ4_XS) && tsrc1 == GGML_TYPE_F32 && ne00 % 256 == 0) {
++        static const int id_rows = []() {
++            const char * e = TOSH_ENV("TOSH_KQ_DQ_ID");
++            return e ? atoi(e) : 4;
++        }();
++        if (id_rows == 2 || id_rows == 4 || id_rows == 8) {
++            nr0    = id_rows;
++            suffix = id_rows == 2 ? "_ds8_r2" : (id_rows == 4 ? "_ds8_r4" : "_ds8_r8");
++        }
++    }
++
+     // wave64 decode: MoE experts reuse the same width-parameterized mat-vec impls,
+     // so run them on a 64-wide simdgroup (nw) like the dense mul_mv path.
+     auto * props_id = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
+     int16_t nw = 32;
+     if (props_id->wave64_decode) {
+         const bool helper = (tsrc0 == GGML_TYPE_F16 || tsrc0 == GGML_TYPE_F32 ||
+                              tsrc0 == GGML_TYPE_BF16 || tsrc0 == GGML_TYPE_Q8_0);
+         const bool sr     = (tsrc0 == GGML_TYPE_Q4_K || tsrc0 == GGML_TYPE_Q5_K || tsrc0 == GGML_TYPE_Q6_K ||
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index ea15eeed8..eaddb0d84 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -170,16 +170,19 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ex
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nt, int rt, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ 
+ // rows per simdgroup of the few-column mat-vec for this type, lane width and column count,
+ // 0 if the batch does not take it
+ int ggml_metal_mv_nc2_rows(enum ggml_type type, int simd_width, int ne11, int ne01, int ne00);
++int ggml_metal_mv_q4k_dq(enum ggml_type type, int simd_width, int ne11, int ne01, int ne00, int * nr0, int * nq, int * cs);
++int ggml_metal_mv_kq_dq(enum ggml_type type, int simd_width, int ne11, int ne01, int ne00, int * nr0, int * nq);
++int ggml_metal_mv_hq(const struct ggml_tensor * op, int simd_width, int * nr0);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_tosh_topk_moe     (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax_part       (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax_final      (ggml_metal_library_t lib);
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index d8fef7e88..15e5e5dbf 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3773,16 +3773,28 @@ static int ggml_metal_op_mul_mat_mma(ggml_metal_op_t ctx, int idx) {
+     const int rows1 = pipeline.nr1;
+ 
+     ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + rows0 - 1)/rows0, (ne11 + rows1 - 1)/rows1, ne12*ne13, 32, pipeline.nsg, 1);
+ 
+     return n_fuse;
+ }
+ 
+ // the generic mat-vec kernel, or its 2-row Q4_0 variant if nc
++// room after the data of a mul_mat for its activations as halves, 0 when the op does not take that mat-vec
++size_t ggml_metal_op_mul_mat_extra_hq(const ggml_tensor * op, int simd_width) {
++    assert(op->op == GGML_OP_MUL_MAT);
++
++    int nr0 = 0;
++    if (ggml_metal_mv_hq(op, simd_width, &nr0) == 0) {
++        return 0;
++    }
++
++    return GGML_PAD(op->src[1]->ne[0]*op->src[1]->ne[1]*sizeof(ggml_fp16_t), 32);
++}
++
+ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+     ggml_metal_library_t lib = ctx->lib;
+     ggml_metal_encoder_t enc = ctx->enc;
+ 
+     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+     GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
+@@ -3818,20 +3830,47 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+         /*.nb13 =*/ nb13,
+         /*.ne0  =*/ ne0,
+         /*.ne1  =*/ ne1,
+         /*.nr0  =*/ nr0,
+         /*.r2   =*/ r2,
+         /*.r3   =*/ r3,
+     };
+ 
++    ggml_metal_buffer_id bid_src1 = ggml_metal_get_buffer_id(op->src[1]);
++
++    // the half mat-vec reads src1 as halves: a pass writes them after the data of the op, and the pipeline above is the one that reads them there
++    if (int hq_nr0 = 0; ggml_metal_device_get_props(ctx->dev)->wave64_decode &&
++        ggml_metal_mv_hq(op, ggml_metal_device_get_props(ctx->dev)->simd_width, &hq_nr0) > 0) {
++        char cvt[64];
++        snprintf(cvt, sizeof(cvt), "kernel_mul_mv_%s_hq_cvt", ggml_type_name(op->src[0]->type));
++        ggml_metal_pipeline_with_params pipeline_cvt = ggml_metal_library_get_pipeline(lib, cvt);
++        if (!pipeline_cvt.pipeline) {
++            pipeline_cvt = ggml_metal_library_compile_pipeline(lib, cvt, cvt, nullptr);
++        }
++
++        ggml_metal_buffer_id bid_hq = ggml_metal_get_buffer_id(op);
++        bid_hq.offs += ggml_nbytes(op);
++
++        ggml_metal_encoder_set_pipeline(enc, pipeline_cvt);
++        ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++        ggml_metal_encoder_set_buffer  (enc, bid_src1, 1);
++        ggml_metal_encoder_set_buffer  (enc, bid_hq,   2);
++        ggml_metal_encoder_dispatch_threadgroups(enc, (ne00/8 + 63)/64, ne11, 1, 64, 1, 1);
++
++        // the mat-vec reads what this pass wrote
++        ggml_metal_op_concurrency_reset(ctx);
++
++        bid_src1 = bid_hq;
++    }
++
+     ggml_metal_encoder_set_pipeline(enc, pipeline);
+     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
+-    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
++    ggml_metal_encoder_set_buffer  (enc, bid_src1,                             2);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+ 
+     ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+ 
+     // wave64 decode dispatches a full 64-wide threadgroup so the kernel's lane
+     // partitioning and reduction match the hardware simdgroup; 32 everywhere else.
+     const ggml_metal_device_props * props_dev = ggml_metal_device_get_props(ctx->dev);
+     int nth = 32;
+@@ -4379,16 +4418,30 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+     GGML_ASSERT(ne00 == ne10);
+ 
+     GGML_ASSERT(ne12 % ne02 == 0);
+     GGML_ASSERT(ne13 % ne03 == 0);
+ 
+     const int16_t r2 = ne12/ne02;
+     const int16_t r3 = ne13/ne03;
+ 
++    if (int hq_nr0 = 0; props_dev->wave64_decode && ggml_metal_mv_hq(op, props_dev->simd_width, &hq_nr0) > 0) {
++        return ggml_metal_op_mul_mat_mv(ctx, idx);
++    }
++
++    if (int dq_nr0 = 0, dq_nq = 0, dq_cs = 0; props_dev->wave64_decode && op->src[1]->type == GGML_TYPE_F32 &&
++        ggml_metal_mv_q4k_dq(op->src[0]->type, props_dev->simd_width, ne11, ne01, ne00, &dq_nr0, &dq_nq, &dq_cs) > 0) {
++        return ggml_metal_op_mul_mat_mv(ctx, idx);
++    }
++
++    if (int kq_nr0 = 0, kq_nq = 0; props_dev->wave64_decode && op->src[1]->type == GGML_TYPE_F32 &&
++        ggml_metal_mv_kq_dq(op->src[0]->type, props_dev->simd_width, ne11, ne01, ne00, &kq_nr0, &kq_nq) > 0) {
++        return ggml_metal_op_mul_mat_mv(ctx, idx);
++    }
++
+     // first try to use small-batch mat-mv kernels
+     // these should be efficient for BS [2, ~8]
+     // ext kernel derives its row split from the simdgroup width, so it runs on both
+     // wave32 and wave64. wave64 rides on wave64_decode (matches the mat-vec gating).
+     static const bool ext_disabled = TOSH_ENV("TOSH_EXT_DISABLE") != nullptr;
+     if (!ext_disabled &&
+         (props_dev->simd_width == 32 || (props_dev->simd_width == 64 && props_dev->wave64_decode)) &&
+         !(props_dev->simd_width == 64 && ext_loses_w64(op->src[0]->type, ne11)) &&
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
+index 6969222fc..ace699f03 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.h
++++ b/ggml/src/ggml-metal/ggml-metal-ops.h
+@@ -27,16 +27,17 @@ int ggml_metal_op_n_nodes(ggml_metal_op_t ctx);
+ 
+ int ggml_metal_op_encode(ggml_metal_op_t ctx, int idx);
+ 
+ //
+ // available ops:
+ //
+ 
+ // tokens per expert
++size_t ggml_metal_op_mul_mat_extra_hq(const struct ggml_tensor * op, int simd_width);
+ size_t ggml_metal_op_mul_mat_id_extra_tpe(const struct ggml_tensor * op);
+ 
+ // id map [n_tokens, n_expert]
+ size_t ggml_metal_op_mul_mat_id_extra_ids(const struct ggml_tensor * op);
+ 
+ // return true if we should use the FA vector kernel for this op
+ bool ggml_metal_op_flash_attn_ext_use_vec(const struct ggml_tensor * op);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
+index 5af2398ff..40e363d1a 100644
+--- a/ggml/src/ggml-metal/ggml-metal.cpp
++++ b/ggml/src/ggml-metal/ggml-metal.cpp
+@@ -308,16 +308,21 @@ static ggml_backend_buffer_t ggml_backend_metal_buffer_type_alloc_buffer(ggml_ba
+     return ggml_backend_buffer_init(buft, buf_i, res, size);
+ }
+ 
+ static size_t ggml_backend_metal_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
+     size_t res = ggml_nbytes(tensor);
+ 
+     // some operations require additional memory for fleeting data:
+     switch (tensor->op) {
++        case GGML_OP_MUL_MAT:
++            {
++                const ggml_metal_device_props * props = ggml_metal_device_get_props((ggml_metal_device_t) buft->device->context);
++                res += ggml_metal_op_mul_mat_extra_hq(tensor, props->wave64_decode ? props->simd_width : 0);
++            } break;
+         case GGML_OP_MUL_MAT_ID:
+             {
+                 res += ggml_metal_op_mul_mat_id_extra_tpe(tensor);
+                 res += ggml_metal_op_mul_mat_id_extra_ids(tensor);
+             } break;
+         case GGML_OP_FLASH_ATTN_EXT:
+             {
+                 res += ggml_metal_op_flash_attn_ext_extra_pad(tensor);
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
+index 87d6030ac..4c32b9fbe 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
+@@ -1034,16 +1034,934 @@ kernel void kernel_mul_mv_q4_K_f32_c##NC##_r##NR0##_w64( \
+         uint3  tgpig[[threadgroup_position_in_grid]], \
+         ushort tiisg[[thread_index_in_simdgroup]], \
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) { \
+     kernel_mul_mv_q4_K_f32_nc_w64_impl<NR0, NC>(args, src0, src1, dst, tgpig, tiisg, sgitg); \
+ }
+ 
+ Q4_K_MV_NC_W64(8, 2)
+ 
++// scale and min of the two sub-blocks of pair ip, already times d and dmin
++inline void kq_dq_scale_pair(uint4 hdr, short ip, thread float & dl0, thread float & dl1, thread float & ml0, thread float & ml1) {
++    const half2 dm  = as_type<half2>(hdr.x);
++    const uint  shs = 16*(ip & 1);
++
++    const uint s0 = hdr.y >> shs;
++    const uint s2 = hdr.z >> shs;
++    const uint s4 = hdr.w >> shs;
++
++    const uint sc = ip >= 2 ? ((s4 & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) : (s0 & 0x3f3f);
++    const uint mn = ip >= 2 ? (((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) : (s2 & 0x3f3f);
++
++    const float d    = dm[0];
++    const float dmin = dm[1];
++
++    dl0 = d*(float) (sc & 0xff);
++    dl1 = d*(float) ((sc >> 8) & 0xff);
++    ml0 = dmin*(float) (mn & 0xff);
++    ml1 = dmin*(float) ((mn >> 8) & 0xff);
++}
++
++// NQ weights of one row as floats: the quants at xb + qoff, scaled by the pair of sub-blocks the lane sits in
++template<int NQ>
++static inline void q4_K_dq_weights(device const char * xb, uint qoff, uint shs, bool hi, thread float * w) {
++    const uint4 hdr = *(device const uint4 *) xb;
++    const half2 dm  = as_type<half2>(hdr.x);
++
++    const uint s0 = hdr.y >> shs;
++    const uint s2 = hdr.z >> shs;
++    const uint s4 = hdr.w >> shs;
++
++    const uint sc = hi ? ((s4 & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) : (s0 & 0x3f3f);
++    const uint mn = hi ? (((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) : (s2 & 0x3f3f);
++
++    const float d    = dm[0];
++    const float dmin = dm[1];
++
++    const float dl0 = d*(float) (sc & 0xff);
++    const float dl1 = d*(float) ((sc >> 8) & 0xff);
++    const float ml0 = dmin*(float) (mn & 0xff);
++    const float ml1 = dmin*(float) ((mn >> 8) & 0xff);
++
++    FOR_UNROLL (short u = 0; u < NQ/8; u++) {
++        const uint q  = *(device const uint *)(xb + qoff + 4*u);
++        const uint ql = q & 0x0f0f0f0f;
++        const uint qh = (q >> 4) & 0x0f0f0f0f;
++        FOR_UNROLL (short i = 0; i < 4; i++) {
++            w[8*u + i]     = (float) ((ql >> (8*i)) & 0xff)*dl0 - ml0;
++            w[8*u + 4 + i] = (float) ((qh >> (8*i)) & 0xff)*dl1 - ml1;
++        }
++    }
++}
++
++// the NQ activations that go with them
++template<int NQ>
++static inline void q4_K_dq_inputs(device const char * yb, thread float * y) {
++    FOR_UNROLL (short u = 0; u < NQ/8; u++) {
++        const float4 a = *(device const packed_float4 *)(yb + 16*u);
++        const float4 b = *(device const packed_float4 *)(yb + 16*u + 32*sizeof(float));
++        FOR_UNROLL (short i = 0; i < 4; i++) {
++            y[8*u + i]     = a[i];
++            y[8*u + 4 + i] = b[i];
++        }
++    }
++}
++
++// many columns per pass: a lane turns the quants of a row into floats once, then each column costs one FMA per weight.
++// NQ weights per lane: 8 puts a block on 32 lanes, 16 on 16 lanes. A lane stays inside one pair of sub-blocks, so it holds one pair of scales.
++// CS holds the weights of all rows and streams the columns past them, so the registers grow with NR0*NC and not with NQ*NC.
++template<int NR0, int NC, int NQ, bool CS>
++void kernel_mul_mv_q4_K_f32_dq_w64_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    constexpr short NLB = QK_K/NQ;   // lanes per block
++    constexpr short NLP = NLB/4;     // lanes per pair of sub-blocks
++
++    const short NG = FC_mul_mv_nw/NLB;
++    const short ix = tiisg/NLB;
++    const short it = tiisg%NLB;
++    const short ip = it/NLP;
++    const short ir = it%NLP;
++
++    const int nb = args.ne00/QK_K;
++
++    const int r1 = tgpig.y*NC;
++    const int im = tgpig.z;
++
++    // one simdgroup per threadgroup keeps the row index uniform over the wave
++    const int first_row = (tgpig.x*NSG + (NSG > 1 ? (int) sgitg : 0))*NR0;
++
++    const uint i12 = im%FC_mul_mv_ne12;
++    const uint i13 = im/FC_mul_mv_ne12;
++
++    const uint64_t offset0 = (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++
++    // a row or a column past the end reads the last one and is not written
++    device const char * xr[NR0];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        const int rr = min(first_row + row, (int) args.ne01 - 1);
++        xr[row] = src0 + rr*args.nb01 + offset0;
++    }
++
++    device const char * yc[NC];
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        const int col = min(r1 + c, (int) args.ne11 - 1);
++        yc[c] = src1 + col*args.nb11 + i12*args.nb12 + i13*args.nb13;
++    }
++
++    float sumf[NR0][NC];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        FOR_UNROLL (short c = 0; c < NC; c++) {
++            sumf[row][c] = 0.f;
++        }
++    }
++
++    const uint shs = 16*(ip & 1);
++    const bool hi  = ip >= 2;
++
++    const uint qoff = 16 + 32*ip + (NQ/2)*ir;
++
++    uint boff = (uint) ix*sizeof(block_q4_K);
++    uint yoff = ((uint) ix*QK_K + 64*ip + (NQ/2)*ir)*sizeof(float);
++
++    for (int ib = ix; ib < nb; ib += NG) {
++        if (CS) {
++            float w[NR0][NQ];
++            FOR_UNROLL (short row = 0; row < NR0; row++) {
++                q4_K_dq_weights<NQ>(xr[row] + boff, qoff, shs, hi, w[row]);
++            }
++            FOR_UNROLL (short c = 0; c < NC; c++) {
++                float y[NQ];
++                q4_K_dq_inputs<NQ>(yc[c] + yoff, y);
++                FOR_UNROLL (short row = 0; row < NR0; row++) {
++                    float t = sumf[row][c];
++                    FOR_UNROLL (short i = 0; i < NQ; i++) {
++                        t += w[row][i]*y[i];
++                    }
++                    sumf[row][c] = t;
++                }
++            }
++        } else {
++            float yl[NC][NQ];
++            FOR_UNROLL (short c = 0; c < NC; c++) {
++                q4_K_dq_inputs<NQ>(yc[c] + yoff, yl[c]);
++            }
++            FOR_UNROLL (short row = 0; row < NR0; row++) {
++                float w[NQ];
++                q4_K_dq_weights<NQ>(xr[row] + boff, qoff, shs, hi, w);
++                FOR_UNROLL (short c = 0; c < NC; c++) {
++                    float t = sumf[row][c];
++                    FOR_UNROLL (short i = 0; i < NQ; i++) {
++                        t += w[i]*yl[c][i];
++                    }
++                    sumf[row][c] = t;
++                }
++            }
++        }
++
++        boff += NG*sizeof(block_q4_K);
++        yoff += NG*QK_K*sizeof(float);
++    }
++
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        if (r1 + c >= args.ne11) {
++            break;
++        }
++        device float * dst_f32 = (device float *) dst + (int64_t)im*args.ne0*args.ne1 + (int64_t)(r1 + c)*args.ne0;
++
++        for (int row = 0; row < NR0 && first_row + row < args.ne0; ++row) {
++            const float sum_all = simd_sum(sumf[row][c]);
++            if (tiisg == 0) {
++                dst_f32[first_row + row] = sum_all;
++            }
++        }
++    }
++}
++
++#define Q4_K_MV_DQ_W64(TAG, CS, NC, NR0, NQ) \
++[[host_name("kernel_mul_mv_q4_K_f32_" #TAG #NQ "_c" #NC "_r" #NR0 "_w64")]] \
++kernel void kernel_mul_mv_q4_K_f32_##TAG##NQ##_c##NC##_r##NR0##_w64( \
++        constant ggml_metal_kargs_mul_mv & args, \
++        device const char * src0, \
++        device const char * src1, \
++        device       char * dst, \
++        uint3  tgpig[[threadgroup_position_in_grid]], \
++        ushort tiisg[[thread_index_in_simdgroup]], \
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) { \
++    kernel_mul_mv_q4_K_f32_dq_w64_impl<NR0, NC, NQ, CS>(args, src0, src1, dst, tgpig, tiisg, sgitg); \
++}
++
++#define Q4_K_MV_DQ_W64_ROWS(TAG, CS, NC, NQ) \
++Q4_K_MV_DQ_W64(TAG, CS, NC, 2, NQ) \
++Q4_K_MV_DQ_W64(TAG, CS, NC, 4, NQ) \
++Q4_K_MV_DQ_W64(TAG, CS, NC, 8, NQ)
++
++#define Q4_K_MV_DQ_W64_SET(TAG, CS, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 1, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 2, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 3, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 4, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 5, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 6, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 7, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 8, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 9, NQ) \
++Q4_K_MV_DQ_W64_ROWS(TAG, CS, 10, NQ)
++
++// the picker uses ds8 with four rows for 2 to 10 columns and ds16 for one column; the rest stay for TOSH_Q4K_DQ
++Q4_K_MV_DQ_W64_SET(ds, true, 8)
++Q4_K_MV_DQ_W64_SET(ds, true, 16)
++Q4_K_MV_DQ_W64_ROWS(ds, true, 12, 8)
++Q4_K_MV_DQ_W64_ROWS(ds, true, 16, 8)
++Q4_K_MV_DQ_W64_ROWS(ds, true, 12, 16)
++Q4_K_MV_DQ_W64_ROWS(ds, true, 16, 16)
++Q4_K_MV_DQ_W64(dq, false, 3, 4, 8)
++Q4_K_MV_DQ_W64(dq, false, 5, 4, 8)
++
++// the columns as halves, in the order the lanes of the mat-vec below take them: of each 64 activations, 4 of the first 32 then the 4 that sit 32 further.
++kernel void kernel_mul_mv_q4_K_hq_cvt(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiitg[[thread_index_in_threadgroup]]) {
++    const int ig = tgpig.x*64 + tiitg;
++    if (8*ig >= args.ne00) {
++        return;
++    }
++
++    device const float * y = (device const float *)(src1 + tgpig.y*args.nb11) + 64*(ig/8) + 4*(ig%8);
++
++    // a value past the half range stays finite
++    const float4 a = clamp((float4) *(device const packed_float4 *)(y),      -65504.f, 65504.f);
++    const float4 b = clamp((float4) *(device const packed_float4 *)(y + 32), -65504.f, 65504.f);
++
++    device half * h = (device half *) dst + (int64_t) tgpig.y*args.ne00 + 8*ig;
++
++    *(device packed_half4 *)(h)     = (half4) a;
++    *(device packed_half4 *)(h + 4) = (half4) b;
++}
++
++// the dequant-once mat-vec with weights and activations as halves. src1 holds the halves kernel_mul_mv_q4_K_hq_cvt wrote, so a lane reads its 8 activations of a column in one 16-byte load where the float kernel takes two.
++// The 8 products of a lane, a row and a column sum in halves and join the float sum once per block: half the products per half that the GEMM tile sums.
++template<int NR0, int NC>
++void kernel_mul_mv_q4_K_f32_hq_w64_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    constexpr short NQ  = 8;
++    constexpr short NLB = QK_K/NQ;
++    constexpr short NLP = NLB/4;
++
++    const short NG = FC_mul_mv_nw/NLB;
++    const short ix = tiisg/NLB;
++    const short it = tiisg%NLB;
++    const short ip = it/NLP;
++    const short ir = it%NLP;
++
++    const int nb = args.ne00/QK_K;
++
++    const int r1 = tgpig.y*NC;
++    const int im = tgpig.z;
++
++    const int first_row = (tgpig.x*NSG + (NSG > 1 ? (int) sgitg : 0))*NR0;
++
++    // rows and columns as 32-bit offsets, the gate keeps both tensors under 4 GB: pointers cost this kernel up to 1.3x at 6, 7 and 12 columns
++    uint xr[NR0];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        const int rr = min(first_row + row, (int) args.ne01 - 1);
++        xr[row] = (uint)(rr*args.nb01);
++    }
++
++    uint yc[NC];
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        const int col = min(r1 + c, (int) args.ne11 - 1);
++        yc[c] = (uint)(col*args.ne00*sizeof(half));
++    }
++
++    float sumf[NR0][NC];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        FOR_UNROLL (short c = 0; c < NC; c++) {
++            sumf[row][c] = 0.f;
++        }
++    }
++
++    const uint shs = 16*(ip & 1);
++    const bool hi  = ip >= 2;
++
++    const uint qoff = 16 + 32*ip + (NQ/2)*ir;
++
++    uint boff = (uint) ix*sizeof(block_q4_K);
++    uint yoff = ((uint) ix*QK_K + NQ*it)*sizeof(half);
++
++    // all ones. With an integer op between the load and the halves the read stays one 16-byte load, without it this kernel measured 1.9x slower.
++    const uint keep = args.ne00 > 0 ? 0xFFFFFFFFu : 0u;
++
++    for (int ib = ix; ib < nb; ib += NG) {
++        vec<half, 2> wp[NR0][NQ/2];
++        FOR_UNROLL (short row = 0; row < NR0; row++) {
++            float w[NQ];
++            q4_K_dq_weights<NQ>(src0 + (xr[row] + boff), qoff, shs, hi, w);
++            FOR_UNROLL (short j = 0; j < NQ/2; j++) {
++                wp[row][j] = vec<half, 2>((half) w[2*j], (half) w[2*j + 1]);
++            }
++        }
++
++        FOR_UNROLL (short c = 0; c < NC; c++) {
++            const uint4 yu = *(device const packed_uint4 *)(src1 + (yc[c] + yoff)) & keep;
++
++            vec<half, 2> t[NR0];
++            FOR_UNROLL (short j = 0; j < NQ/2; j++) {
++                const vec<half, 2> yh = as_type<vec<half, 2>>(yu[j]);
++                FOR_UNROLL (short row = 0; row < NR0; row++) {
++                    t[row] = j == 0 ? wp[row][j]*yh : t[row] + wp[row][j]*yh;
++                }
++            }
++            FOR_UNROLL (short row = 0; row < NR0; row++) {
++                sumf[row][c] += (float)(t[row][0] + t[row][1]);
++            }
++        }
++
++        boff += NG*sizeof(block_q4_K);
++        yoff += NG*QK_K*sizeof(half);
++    }
++
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        if (r1 + c >= args.ne11) {
++            break;
++        }
++        device float * dst_f32 = (device float *) dst + (int64_t)im*args.ne0*args.ne1 + (int64_t)(r1 + c)*args.ne0;
++
++        for (int row = 0; row < NR0 && first_row + row < args.ne0; ++row) {
++            const float sum_all = simd_sum(sumf[row][c]);
++            if (tiisg == 0) {
++                dst_f32[first_row + row] = sum_all;
++            }
++        }
++    }
++}
++
++#define Q4_K_MV_HQ_W64(NC, NR0) \
++[[host_name("kernel_mul_mv_q4_K_f32_hq8_c" #NC "_r" #NR0 "_w64")]] \
++kernel void kernel_mul_mv_q4_K_f32_hq8_c##NC##_r##NR0##_w64( \
++        constant ggml_metal_kargs_mul_mv & args, \
++        device const char * src0, \
++        device const char * src1, \
++        device       char * dst, \
++        uint3  tgpig[[threadgroup_position_in_grid]], \
++        ushort tiisg[[thread_index_in_simdgroup]], \
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) { \
++    kernel_mul_mv_q4_K_f32_hq_w64_impl<NR0, NC>(args, src0, src1, dst, tgpig, tiisg, sgitg); \
++}
++
++#define Q4_K_MV_HQ_W64_SET(NC) \
++Q4_K_MV_HQ_W64(NC, 3) \
++Q4_K_MV_HQ_W64(NC, 4) \
++Q4_K_MV_HQ_W64(NC, 5) \
++Q4_K_MV_HQ_W64(NC, 6)
++
++Q4_K_MV_HQ_W64_SET(2)
++Q4_K_MV_HQ_W64_SET(3)
++Q4_K_MV_HQ_W64_SET(4)
++Q4_K_MV_HQ_W64_SET(5)
++Q4_K_MV_HQ_W64_SET(6)
++Q4_K_MV_HQ_W64_SET(7)
++Q4_K_MV_HQ_W64_SET(8)
++Q4_K_MV_HQ_W64_SET(9)
++Q4_K_MV_HQ_W64_SET(10)
++Q4_K_MV_HQ_W64_SET(11)
++Q4_K_MV_HQ_W64_SET(12)
++
++// one column with the scales taken out of the sum: a weight costs the conversion of its nibble and one FMA, and the scale and the min of a pair
++// meet the sums once per row. The sum of the activations of a pair is shared by all rows.
++template<int NR0, int NQ>
++void kernel_mul_mv_q4_K_f32_rs_w64_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    constexpr short NLB = QK_K/NQ;
++    constexpr short NLP = NLB/4;
++
++    const short NG = FC_mul_mv_nw/NLB;
++    const short ix = tiisg/NLB;
++    const short it = tiisg%NLB;
++    const short ip = it/NLP;
++    const short ir = it%NLP;
++
++    const int nb = args.ne00/QK_K;
++
++    const int r1 = tgpig.y;
++    const int im = tgpig.z;
++
++    const int first_row = (tgpig.x*NSG + (NSG > 1 ? (int) sgitg : 0))*NR0;
++
++    const uint i12 = im%FC_mul_mv_ne12;
++    const uint i13 = im/FC_mul_mv_ne12;
++
++    const uint64_t offset0 = (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++
++    device const char * xr[NR0];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        const int rr = min(first_row + row, (int) args.ne01 - 1);
++        xr[row] = src0 + rr*args.nb01 + offset0;
++    }
++
++    device const char * yb = src1 + r1*args.nb11 + i12*args.nb12 + i13*args.nb13;
++
++    float sumf[NR0];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        sumf[row] = 0.f;
++    }
++
++    const uint qoff = 16 + 32*ip + (NQ/2)*ir;
++
++    uint boff = (uint) ix*sizeof(block_q4_K);
++    uint yoff = ((uint) ix*QK_K + 64*ip + (NQ/2)*ir)*sizeof(float);
++
++    for (int ib = ix; ib < nb; ib += NG) {
++        float y[NQ];
++        q4_K_dq_inputs<NQ>(yb + yoff, y);
++
++        float sy0 = 0.f;
++        float sy1 = 0.f;
++        FOR_UNROLL (short u = 0; u < NQ/8; u++) {
++            FOR_UNROLL (short i = 0; i < 4; i++) {
++                sy0 += y[8*u + i];
++                sy1 += y[8*u + 4 + i];
++            }
++        }
++
++        FOR_UNROLL (short row = 0; row < NR0; row++) {
++            device const char * xb = xr[row] + boff;
++
++            float dl0, dl1, ml0, ml1;
++            kq_dq_scale_pair(*(device const uint4 *) xb, ip, dl0, dl1, ml0, ml1);
++
++            float a0 = 0.f;
++            float a1 = 0.f;
++            FOR_UNROLL (short u = 0; u < NQ/8; u++) {
++                const uint q = *(device const uint *)(xb + qoff + 4*u);
++                FOR_UNROLL (short i = 0; i < 4; i++) {
++                    a0 += (float) ((q >> (8*i))     & 0xf)*y[8*u + i];
++                    a1 += (float) ((q >> (8*i + 4)) & 0xf)*y[8*u + 4 + i];
++                }
++            }
++
++            sumf[row] += dl0*a0 + dl1*a1 - ml0*sy0 - ml1*sy1;
++        }
++
++        boff += NG*sizeof(block_q4_K);
++        yoff += NG*QK_K*sizeof(float);
++    }
++
++    device float * dst_f32 = (device float *) dst + (int64_t)im*args.ne0*args.ne1 + (int64_t)r1*args.ne0;
++
++    for (int row = 0; row < NR0 && first_row + row < args.ne0; ++row) {
++        const float sum_all = simd_sum(sumf[row]);
++        if (tiisg == 0) {
++            dst_f32[first_row + row] = sum_all;
++        }
++    }
++}
++
++#define Q4_K_MV_RS_W64(NR0, NQ) \
++[[host_name("kernel_mul_mv_q4_K_f32_rs" #NQ "_c1_r" #NR0 "_w64")]] \
++kernel void kernel_mul_mv_q4_K_f32_rs##NQ##_c1_r##NR0##_w64( \
++        constant ggml_metal_kargs_mul_mv & args, \
++        device const char * src0, \
++        device const char * src1, \
++        device       char * dst, \
++        uint3  tgpig[[threadgroup_position_in_grid]], \
++        ushort tiisg[[thread_index_in_simdgroup]], \
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) { \
++    kernel_mul_mv_q4_K_f32_rs_w64_impl<NR0, NQ>(args, src0, src1, dst, tgpig, tiisg, sgitg); \
++}
++
++// the picker uses 16 weights per lane with eight rows; 8 and 32 weights per lane measured slower
++Q4_K_MV_RS_W64(4, 16)
++Q4_K_MV_RS_W64(8, 16)
++Q4_K_MV_RS_W64(16, 16)
++
++// The same mat-vec for the other 256-weight blocks. A lane holds NQ weights of one group of a block: weights_func gives them as floats,
++// ypos_func says where the activations that go with them start. NLB lanes cover a block.
++
++inline void kq_dq_weights_q5_K_ds8(device const char * xb, short it, threadgroup const float * lut, thread float * w) {
++    const short ip = it/8;
++    const short ir = it%8;
++
++    float dl0, dl1, ml0, ml1;
++    kq_dq_scale_pair(*(device const uint4 *) xb, ip, dl0, dl1, ml0, ml1);
++
++    const uint q  = *(device const uint *)(xb + 48 + 32*ip + 4*ir);
++    const uint h  = *(device const uint *)(xb + 16 + 4*ir) >> (2*ip);
++    const uint ql = (q & 0x0f0f0f0f) | ((h & 0x01010101) << 4);
++    const uint qh = ((q >> 4) & 0x0f0f0f0f) | ((h & 0x02020202) << 3);
++    FOR_UNROLL (short i = 0; i < 4; i++) {
++        w[i]     = (float) ((ql >> (8*i)) & 0xff)*dl0 - ml0;
++        w[4 + i] = (float) ((qh >> (8*i)) & 0xff)*dl1 - ml1;
++    }
++}
++
++inline void kq_dq_weights_iq4_xs_ds8(device const char * xb, short it, threadgroup const float * lut, thread float * w) {
++    const short ib = it/4;
++    const short ir = it%4;
++
++    const uint2 hdr = *(device const uint2 *) xb;
++    const int   ls  = (int) (((hdr.y >> (4*ib)) & 0xf) | (((hdr.x >> (16 + 2*ib)) & 3) << 4)) - 32;
++    const float dl  = (float) as_type<half>((ushort) (hdr.x & 0xffff))*(float) ls;
++
++    const uint q = *(device const uint *)(xb + 8 + 16*ib + 4*ir);
++    FOR_UNROLL (short i = 0; i < 4; i++) {
++        w[i]     = dl*lut[(q >> (8*i))     & 0xf];
++        w[4 + i] = dl*lut[(q >> (8*i + 4)) & 0xf];
++    }
++}
++
++inline void kq_dq_weights_q6_K_ds16(device const char * xb, short it, threadgroup const float * lut, thread float * w) {
++    const short ih = it/8;
++    const short ir = it%8;
++    const uint  ss = 8*(ir/4);
++
++    const uint ql0 = mv_ld_u32(xb + 64*ih + 4*ir);
++    const uint ql1 = mv_ld_u32(xb + 64*ih + 32 + 4*ir);
++    const uint qh  = mv_ld_u32(xb + 128 + 32*ih + 4*ir);
++    const uint s0  = mv_ld_u32(xb + 192 + 8*ih) >> ss;
++    const uint s1  = mv_ld_u32(xb + 196 + 8*ih) >> ss;
++
++    const float d = (float) *(device const half *)(xb + 208);
++
++    float dl[4];
++    dl[0] = d*(float) (int8_t) (s0 & 0xff);
++    dl[1] = d*(float) (int8_t) ((s0 >> 16) & 0xff);
++    dl[2] = d*(float) (int8_t) (s1 & 0xff);
++    dl[3] = d*(float) (int8_t) ((s1 >> 16) & 0xff);
++
++    uint v[4];
++    v[0] = (ql0 & 0x0f0f0f0f)        | ((qh & 0x03030303) << 4);
++    v[1] = (ql1 & 0x0f0f0f0f)        | (((qh >> 2) & 0x03030303) << 4);
++    v[2] = ((ql0 >> 4) & 0x0f0f0f0f) | (((qh >> 4) & 0x03030303) << 4);
++    v[3] = ((ql1 >> 4) & 0x0f0f0f0f) | (((qh >> 6) & 0x03030303) << 4);
++
++    FOR_UNROLL (short j = 0; j < 4; j++) {
++        const float off = 32.f*dl[j];
++        FOR_UNROLL (short i = 0; i < 4; i++) {
++            w[4*j + i] = (float) ((v[j] >> (8*i)) & 0xff)*dl[j] - off;
++        }
++    }
++}
++
++// q6_K with eight weights per lane: the low and the high nibbles of one word, 64 weights apart
++inline void kq_dq_weights_q6_K_ds8(device const char * xb, short it, threadgroup const float * lut, thread float * w) {
++    const short ih = it/16;
++    const short jj = (it/8)%2;
++    const short ir = it%8;
++    const uint  ss = 8*(ir/4);
++
++    const uint ql = mv_ld_u32(xb + 64*ih + 32*jj + 4*ir);
++    const uint qh = mv_ld_u32(xb + 128 + 32*ih + 4*ir) >> (2*jj);
++    const uint s0 = mv_ld_u32(xb + 192 + 8*ih + 2*jj) >> ss;
++    const uint s1 = mv_ld_u32(xb + 196 + 8*ih + 2*jj) >> ss;
++
++    const float d = (float) *(device const half *)(xb + 208);
++
++    const float dl0 = d*(float) (int8_t) (s0 & 0xff);
++    const float dl1 = d*(float) (int8_t) (s1 & 0xff);
++    const float of0 = 32.f*dl0;
++    const float of1 = 32.f*dl1;
++
++    const uint v0 = (ql & 0x0f0f0f0f)        | ((qh & 0x03030303) << 4);
++    const uint v1 = ((ql >> 4) & 0x0f0f0f0f) | (((qh >> 4) & 0x03030303) << 4);
++
++    FOR_UNROLL (short i = 0; i < 4; i++) {
++        w[i]     = (float) ((v0 >> (8*i)) & 0xff)*dl0 - of0;
++        w[4 + i] = (float) ((v1 >> (8*i)) & 0xff)*dl1 - of1;
++    }
++}
++
++// index of a lane's first activation inside the block
++inline uint kq_dq_ypos_q5_K_ds8(short it)   { return 64*(it/8) + 4*(it%8); }
++inline uint kq_dq_ypos_iq4_xs_ds8(short it) { return 32*(it/4) + 4*(it%4); }
++inline uint kq_dq_ypos_q6_K_ds16(short it)  { return 128*(it/8) + 4*(it%8); }
++inline uint kq_dq_ypos_q6_K_ds8(short it)   { return 128*(it/16) + 32*((it/8)%2) + 4*(it%8); }
++
++// NQ activations as NQ/4 chunks of four, STEP floats apart
++template<int NQ, int STEP>
++inline void kq_dq_inputs(device const char * yb, thread float * y) {
++    FOR_UNROLL (short j = 0; j < NQ/4; j++) {
++        const float4 a = *(device const packed_float4 *)(yb + j*STEP*sizeof(float));
++        FOR_UNROLL (short i = 0; i < 4; i++) {
++            y[4*j + i] = a[i];
++        }
++    }
++}
++
++template<int NR0, int NC, int NQ, int NLB, int STEP, int BS,
++         void (*weights_func)(device const char *, short, threadgroup const float *, thread float *),
++         uint (*ypos_func)(short), typename args_t>
++void kernel_mul_mv_kq_dq_w64_impl(
++        args_t args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup const float * lut,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    const short NG = FC_mul_mv_nw/NLB;
++    const short ix = tiisg/NLB;
++    const short it = tiisg%NLB;
++
++    const int nb = args.ne00/QK_K;
++
++    const int r1 = tgpig.y*NC;
++    const int im = tgpig.z;
++
++    const int first_row = (tgpig.x*NSG + (NSG > 1 ? (int) sgitg : 0))*NR0;
++
++    const uint i12 = im%FC_mul_mv_ne12;
++    const uint i13 = im/FC_mul_mv_ne12;
++
++    const uint64_t offset0 = (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++
++    // a row or a column past the end reads the last one and is not written
++    device const char * xr[NR0];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        const int rr = min(first_row + row, (int) args.ne01 - 1);
++        xr[row] = src0 + rr*args.nb01 + offset0;
++    }
++
++    device const char * yc[NC];
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        const int col = min(r1 + c, (int) args.ne11 - 1);
++        yc[c] = src1 + col*args.nb11 + i12*args.nb12 + i13*args.nb13;
++    }
++
++    float sumf[NR0][NC];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        FOR_UNROLL (short c = 0; c < NC; c++) {
++            sumf[row][c] = 0.f;
++        }
++    }
++
++    uint boff = (uint) ix*BS;
++    uint yoff = ((uint) ix*QK_K + ypos_func(it))*sizeof(float);
++
++    for (int ib = ix; ib < nb; ib += NG) {
++        float w[NR0][NQ];
++        FOR_UNROLL (short row = 0; row < NR0; row++) {
++            weights_func(xr[row] + boff, it, lut, w[row]);
++        }
++        FOR_UNROLL (short c = 0; c < NC; c++) {
++            float y[NQ];
++            kq_dq_inputs<NQ, STEP>(yc[c] + yoff, y);
++            FOR_UNROLL (short row = 0; row < NR0; row++) {
++                float t = sumf[row][c];
++                FOR_UNROLL (short i = 0; i < NQ; i++) {
++                    t += w[row][i]*y[i];
++                }
++                sumf[row][c] = t;
++            }
++        }
++
++        boff += NG*BS;
++        yoff += NG*QK_K*sizeof(float);
++    }
++
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        if (r1 + c >= args.ne11) {
++            break;
++        }
++        device float * dst_f32 = (device float *) dst + (int64_t)im*args.ne0*args.ne1 + (int64_t)(r1 + c)*args.ne0;
++
++        for (int row = 0; row < NR0 && first_row + row < args.ne0; ++row) {
++            const float sum_all = simd_sum(sumf[row][c]);
++            if (tiisg == 0) {
++                dst_f32[first_row + row] = sum_all;
++            }
++        }
++    }
++}
++
++// LUT 1 stages the iq4 value table in threadgroup memory, one entry per lane
++#define KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, NC, NR0) \
++[[host_name("kernel_mul_mv_" #T "_f32_" #TAG "_c" #NC "_r" #NR0 "_w64")]] \
++kernel void kernel_mul_mv_##T##_f32_##TAG##_c##NC##_r##NR0##_w64( \
++        constant ggml_metal_kargs_mul_mv & args, \
++        device const char * src0, \
++        device const char * src1, \
++        device       char * dst, \
++        threadgroup  char * shmem [[threadgroup(0)]], \
++        uint3  tgpig[[threadgroup_position_in_grid]], \
++        ushort tiisg[[thread_index_in_simdgroup]], \
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) { \
++    threadgroup float * lut = (threadgroup float *) shmem; \
++    if (LUT) { \
++        lut[tiisg] = kvalues_iq4nl_f[tiisg%16]; \
++        threadgroup_barrier(mem_flags::mem_threadgroup); \
++    } \
++    kernel_mul_mv_kq_dq_w64_impl<NR0, NC, NQ, NLB, STEP, BS, kq_dq_weights_##T##_##TAG, kq_dq_ypos_##T##_##TAG, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, lut, tgpig, tiisg, sgitg); \
++}
++
++#define KQ_MV_DQ_W64_COLS(T, TAG, NQ, NLB, STEP, BS, LUT, NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 1,  NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 2,  NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 3,  NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 4,  NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 5,  NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 6,  NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 7,  NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 8,  NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 9,  NR0) \
++KQ_MV_DQ_W64(T, TAG, NQ, NLB, STEP, BS, LUT, 10, NR0)
++
++// the picker uses four rows per wave; eight measured slower for all three types, and so did 16 weights per lane for q6_K past five columns
++KQ_MV_DQ_W64_COLS(q5_K,   ds8,   8, 32, 32, 176, 0, 4)
++KQ_MV_DQ_W64_COLS(iq4_xs, ds8,   8, 32, 16, 136, 1, 4)
++KQ_MV_DQ_W64_COLS(q6_K,   ds8,   8, 32, 64, 210, 0, 4)
++KQ_MV_DQ_W64_COLS(q6_K,   ds16, 16, 16, 32, 210, 0, 4)
++
++// the columns as halves in lane order, for the half mat-vec below: a lane takes two chunks of four, STEP floats apart, from where ypos_func says
++template<int STEP, uint (*ypos_func)(short)>
++void kernel_mul_mv_kq_hq_cvt_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig,
++        ushort tiitg) {
++    const int ig = tgpig.x*64 + tiitg;
++    if (8*ig >= args.ne00) {
++        return;
++    }
++
++    device const float * y = (device const float *)(src1 + tgpig.y*args.nb11) + QK_K*(ig/32) + ypos_func(ig%32);
++
++    // a value past the half range stays finite
++    const float4 a = clamp((float4) *(device const packed_float4 *)(y),        -65504.f, 65504.f);
++    const float4 b = clamp((float4) *(device const packed_float4 *)(y + STEP), -65504.f, 65504.f);
++
++    device half * h = (device half *) dst + (int64_t) tgpig.y*args.ne00 + 8*ig;
++
++    *(device packed_half4 *)(h)     = (half4) a;
++    *(device packed_half4 *)(h + 4) = (half4) b;
++}
++
++#define KQ_MV_HQ_CVT(T, STEP) \
++[[host_name("kernel_mul_mv_" #T "_hq_cvt")]] \
++kernel void kernel_mul_mv_##T##_hq_cvt( \
++        constant ggml_metal_kargs_mul_mv & args, \
++        device const char * src1, \
++        device       char * dst, \
++        uint3  tgpig[[threadgroup_position_in_grid]], \
++        ushort tiitg[[thread_index_in_threadgroup]]) { \
++    kernel_mul_mv_kq_hq_cvt_impl<STEP, kq_dq_ypos_##T##_ds8>(args, src1, dst, tgpig, tiitg); \
++}
++
++KQ_MV_HQ_CVT(q5_K,   32)
++KQ_MV_HQ_CVT(iq4_xs, 16)
++KQ_MV_HQ_CVT(q6_K,   64)
++
++// kernel_mul_mv_q4_K_f32_hq_w64_impl for the other 256-weight blocks: 8 weights a lane, 32 lanes a block, src1 holds the halves the pass above wrote
++template<int NR0, int NC, int BS,
++         void (*weights_func)(device const char *, short, threadgroup const float *, thread float *)>
++void kernel_mul_mv_kq_hq_w64_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup const float * lut,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    constexpr short NQ  = 8;
++    constexpr short NLB = QK_K/NQ;
++
++    const short NG = FC_mul_mv_nw/NLB;
++    const short ix = tiisg/NLB;
++    const short it = tiisg%NLB;
++
++    const int nb = args.ne00/QK_K;
++
++    const int r1 = tgpig.y*NC;
++    const int im = tgpig.z;
++
++    const int first_row = (tgpig.x*NSG + (NSG > 1 ? (int) sgitg : 0))*NR0;
++
++    uint xr[NR0];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        const int rr = min(first_row + row, (int) args.ne01 - 1);
++        xr[row] = (uint)(rr*args.nb01);
++    }
++
++    uint yc[NC];
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        const int col = min(r1 + c, (int) args.ne11 - 1);
++        yc[c] = (uint)(col*args.ne00*sizeof(half));
++    }
++
++    float sumf[NR0][NC];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        FOR_UNROLL (short c = 0; c < NC; c++) {
++            sumf[row][c] = 0.f;
++        }
++    }
++
++    uint boff = (uint) ix*BS;
++    uint yoff = ((uint) ix*QK_K + NQ*it)*sizeof(half);
++
++    const uint keep = args.ne00 > 0 ? 0xFFFFFFFFu : 0u;
++
++    for (int ib = ix; ib < nb; ib += NG) {
++        half2 wp[NR0][NQ/2];
++        FOR_UNROLL (short row = 0; row < NR0; row++) {
++            float w[NQ];
++            weights_func(src0 + (xr[row] + boff), it, lut, w);
++            FOR_UNROLL (short j = 0; j < NQ/2; j++) {
++                wp[row][j] = half2((half) w[2*j], (half) w[2*j + 1]);
++            }
++        }
++
++        FOR_UNROLL (short c = 0; c < NC; c++) {
++            const uint4 yu = *(device const packed_uint4 *)(src1 + (yc[c] + yoff)) & keep;
++
++            half2 t[NR0];
++            FOR_UNROLL (short j = 0; j < NQ/2; j++) {
++                const half2 yh = as_type<half2>(yu[j]);
++                FOR_UNROLL (short row = 0; row < NR0; row++) {
++                    t[row] = j == 0 ? wp[row][j]*yh : t[row] + wp[row][j]*yh;
++                }
++            }
++            FOR_UNROLL (short row = 0; row < NR0; row++) {
++                sumf[row][c] += (float)(t[row][0] + t[row][1]);
++            }
++        }
++
++        boff += NG*BS;
++        yoff += NG*QK_K*sizeof(half);
++    }
++
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        if (r1 + c >= args.ne11) {
++            break;
++        }
++        device float * dst_f32 = (device float *) dst + (int64_t)im*args.ne0*args.ne1 + (int64_t)(r1 + c)*args.ne0;
++
++        for (int row = 0; row < NR0 && first_row + row < args.ne0; ++row) {
++            const float sum_all = simd_sum(sumf[row][c]);
++            if (tiisg == 0) {
++                dst_f32[first_row + row] = sum_all;
++            }
++        }
++    }
++}
++
++#define KQ_MV_HQ_W64(T, BS, LUT, NC, NR0) \
++[[host_name("kernel_mul_mv_" #T "_f32_hq8_c" #NC "_r" #NR0 "_w64")]] \
++kernel void kernel_mul_mv_##T##_f32_hq8_c##NC##_r##NR0##_w64( \
++        constant ggml_metal_kargs_mul_mv & args, \
++        device const char * src0, \
++        device const char * src1, \
++        device       char * dst, \
++        threadgroup  char * shmem [[threadgroup(0)]], \
++        uint3  tgpig[[threadgroup_position_in_grid]], \
++        ushort tiisg[[thread_index_in_simdgroup]], \
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) { \
++    threadgroup float * lut = (threadgroup float *) shmem; \
++    if (LUT) { \
++        lut[tiisg] = kvalues_iq4nl_f[tiisg%16]; \
++        threadgroup_barrier(mem_flags::mem_threadgroup); \
++    } \
++    kernel_mul_mv_kq_hq_w64_impl<NR0, NC, BS, kq_dq_weights_##T##_ds8>(args, src0, src1, dst, lut, tgpig, tiisg, sgitg); \
++}
++
++#define KQ_MV_HQ_W64_ROWS(T, BS, LUT, NC) \
++KQ_MV_HQ_W64(T, BS, LUT, NC, 3) \
++KQ_MV_HQ_W64(T, BS, LUT, NC, 4) \
++KQ_MV_HQ_W64(T, BS, LUT, NC, 5) \
++KQ_MV_HQ_W64(T, BS, LUT, NC, 6)
++
++#define KQ_MV_HQ_W64_COLS(T, BS, LUT) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 2) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 3) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 4) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 5) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 6) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 7) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 8) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 9) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 10) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 11) \
++KQ_MV_HQ_W64_ROWS(T, BS, LUT, 12)
++
++KQ_MV_HQ_W64_COLS(q5_K,   176, 0)
++KQ_MV_HQ_W64_COLS(iq4_xs, 136, 1)
++KQ_MV_HQ_W64_COLS(q6_K,   210, 0)
++
+ // q5_K with a few columns: the one-column 64-lane decomposition, each row's weights decoded
+ // once per block and applied to every column
+ template<int NR0, int NC>
+ void kernel_mul_mv_q5_K_f32_nc_w64_impl(
+         constant ggml_metal_kargs_mul_mv & args,
+         device const char * src0,
+         device const char * src1,
+         device       char * dst,
+@@ -8219,8 +9137,36 @@ template [[host_name("kernel_mul_mv_id_iq2_s_f32_w64")]] kernel kernel_mul_mv_id
+ template [[host_name("kernel_mul_mv_id_iq2_xs_f32_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_iq2_xs_f32_w64_impl<N_R0_IQ2_XS>>>;
+ template [[host_name("kernel_mul_mv_id_iq2_xxs_f32_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_iq2_xxs_f32_w64_impl<N_R0_IQ2_XXS>>>;
+ template [[host_name("kernel_mul_mv_id_iq3_s_f32_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_iq3_s_f32_w64_impl<N_R0_IQ3_S>>>;
+ template [[host_name("kernel_mul_mv_id_iq3_xxs_f32_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_iq3_xxs_f32_w64_impl<N_R0_IQ3_XXS>>>;
+ template [[host_name("kernel_mul_mv_id_iq4_nl_f32_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_iq4_nl_f32_w64_impl<N_R0_IQ4_NL>>>;
+ template [[host_name("kernel_mul_mv_id_iq4_xs_f32_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_iq4_xs_f32_w64_impl<N_R0_IQ4_XS>>>;
+ template [[host_name("kernel_mul_mv_id_q1_0_f32_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_q1_0_f32_w64_impl<N_R0_Q1_0>>>;
+ template [[host_name("kernel_mul_mv_id_q2_0_f32_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_q2_0_f32_w64_impl<N_R0_Q2_0>>>;
++
++// the expert mat-vec through the decode-once kernel: one column per expert slot, and a row of two blocks still fills the wave
++template<int NR0, int NQ, int NLB, int STEP, int BS, int LUT,
++         void (*weights_func)(device const char *, short, threadgroup const float *, thread float *),
++         uint (*ypos_func)(short)>
++void kernel_mul_mv_kq_dq_id_w64_impl(
++        ggml_metal_kargs_mul_mv args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    threadgroup float * lut = (threadgroup float *) shmem;
++    if (LUT) {
++        lut[tiisg] = kvalues_iq4nl_f[tiisg%16];
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    kernel_mul_mv_kq_dq_w64_impl<NR0, 1, NQ, NLB, STEP, BS, weights_func, ypos_func, ggml_metal_kargs_mul_mv>(args, src0, src1, dst, lut, tgpig, tiisg, sgitg);
++}
++
++template [[host_name("kernel_mul_mv_id_q5_K_f32_ds8_r2_w64")]]   kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_kq_dq_id_w64_impl<2, 8, 32, 32, 176, 0, kq_dq_weights_q5_K_ds8, kq_dq_ypos_q5_K_ds8>>>;
++template [[host_name("kernel_mul_mv_id_q5_K_f32_ds8_r4_w64")]]   kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_kq_dq_id_w64_impl<4, 8, 32, 32, 176, 0, kq_dq_weights_q5_K_ds8, kq_dq_ypos_q5_K_ds8>>>;
++template [[host_name("kernel_mul_mv_id_q5_K_f32_ds8_r8_w64")]]   kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_kq_dq_id_w64_impl<8, 8, 32, 32, 176, 0, kq_dq_weights_q5_K_ds8, kq_dq_ypos_q5_K_ds8>>>;
++template [[host_name("kernel_mul_mv_id_iq4_xs_f32_ds8_r2_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_kq_dq_id_w64_impl<2, 8, 32, 16, 136, 1, kq_dq_weights_iq4_xs_ds8, kq_dq_ypos_iq4_xs_ds8>>>;
++template [[host_name("kernel_mul_mv_id_iq4_xs_f32_ds8_r4_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_kq_dq_id_w64_impl<4, 8, 32, 16, 136, 1, kq_dq_weights_iq4_xs_ds8, kq_dq_ypos_iq4_xs_ds8>>>;
++template [[host_name("kernel_mul_mv_id_iq4_xs_f32_ds8_r8_w64")]] kernel kernel_mul_mv_id_w64_t kernel_mul_mv_id_w64<mmv_w64_fn<kernel_mul_mv_kq_dq_id_w64_impl<8, 8, 32, 16, 136, 1, kq_dq_weights_iq4_xs_ds8, kq_dq_ypos_iq4_xs_ds8>>>;
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 5caa3bf76..1695f9429 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -14176,16 +14176,40 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     // Multi-column MMVQ coverage for the Q4_K and IQ4 weight-reuse paths and a Q5_K control.
+     for (ggml_type type_a : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS }) {
+         for (int n = 1; n <= 8; ++n) {
+             test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 4096, n, 1024, { 1, 1 }, { 1, 1 }));
+             test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 1023, n, 4096, { 1, 1 }, { 1, 1 }));
+         }
+     }
+ 
++    // the other 256-weight blocks through the same column counts
++    for (ggml_type type_a : { GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS }) {
++        for (int n : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13}) {
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 4096, n, 1024, { 1, 1 }, { 1, 1 }));
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 1021, n, 768, { 1, 1 }, { 1, 1 }));
++        }
++        for (int n : {2, 3, 5, 7}) {
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 67, n, 512, { 3, 2 }, { 2, 1 }));
++        }
++    }
++
++    // q4_K with one column and enough rows for the kernel that scales sums, with a row tail
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 6661, 1, 768,  { 1, 1 }, { 1, 1 }));
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 8192, 1, 1024, { 2, 1 }, { 1, 1 }));
++
++    // q4_K with more columns than one mat-vec pass takes, with row and column tails
++    for (int n : {9, 10, 11, 12, 13, 15, 16, 17}) {
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 4096, n, 1024, { 1, 1 }, { 1, 1 }));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 1021, n, 768, { 1, 1 }, { 1, 1 }));
++    }
++    for (int n : {2, 3, 5, 7}) {
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 67, n, 512, { 3, 2 }, { 2, 1 }));
++    }
++
+     // The SYCL backend picks between one and two output rows per subgroup by row count when there
+     // are two destination columns (Q4_K_MMVQ_ROW_PAIR_MIN_NROWS in ggml-sycl/mmvq.cpp). Cover both
+     // sides of that boundary, including an odd row count above it for the row-pair tail.
+     for (int64_t m : {6271, 6272, 6273}) {
+         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, m, 2, 1024, { 1, 1 }, { 1, 1 }));
+     }
+ 
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_0, GGML_TYPE_F32, 2880, 32, 2880, {1, 1}, {1, 1}));
+@@ -15363,16 +15387,21 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 33, 1024, 1, 1 }));
+     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 33, 256, 1, 1 }));
+     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 33, 256, 1, 1 }, { 1, 0, 2, 3 })); // sum dst not-contiguous
+     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 10,  5,  4, 3 }, { 1, 0, 2, 3 })); // non-contiguous rows, 4D
+     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 11,  5,  6, 3 }, { 2, 0, 1, 3 })); // rotated dims, nb[0] != sizeof(float)
+     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, {11, 5, 6, 3}, {0, 0, 0, 0}, true)); // sliced view (gaps)
+     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, {11, 5, 6, 3}, {1, 0, 2, 3}, true)); // sliced + non-contiguous rows
+     test_cases.emplace_back(new test_sum_rows());
++    // qwen4exp PLE conv taps: a few values per row, many rows
++    test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 4, 3, 8192, 1 }, false, false));
++    test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 4, 1, 8192, 2 }, false, false));
++    test_cases.emplace_back(new test_bin_bcast(ggml_mul, GGML_TYPE_F32, {4, 1, 8192, 1}, {1, 3, 1, 1}, 1, false, false));
++    test_cases.emplace_back(new test_bin_bcast(ggml_mul, GGML_TYPE_F32, {4, 1, 8192, 1}, {1, 1, 1, 2}, 1, false, false));
+     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 11, 5, 6, 3 }, true, false));
+     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 11, 5, 6, 3 }, false, true));
+     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 11, 5, 6, 3 }, true, true));
+     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 16, 5, 6, 3 }, true, false));
+     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 16, 5, 6, 3 }, false, true));
+     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 16, 5, 6, 3 }, true, true));
+     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 33, 1, 1, 1 }));
+     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 33, 1024, 1, 1 }));
+@@ -16779,16 +16808,67 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+         }
+     }
+ 
+     for (int n : {1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 24, 25, 32, 33}) {
+         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 4096, n, 14336, {1, 1}, {1, 1}));
+         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 14336, n, 4096, {1, 1}, {1, 1}));
+     }
+ 
++    for (int n : {10, 11, 12, 13, 14, 15}) {
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 4096, n, 14336, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 14336, n, 4096, {1, 1}, {1, 1}));
++    }
++
++    // q5_K, q6_K and iq4_xs over the weight shapes of a 5120-wide model, by column count
++    for (ggml_type type_a : { GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS }) {
++        for (int n : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 28, 32, 40, 48, 64}) {
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 17408, n, 5120,  {1, 1}, {1, 1}));
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 5120,  n, 17408, {1, 1}, {1, 1}));
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 6144,  n, 5120,  {1, 1}, {1, 1}));
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 1024,  n, 5120,  {1, 1}, {1, 1}));
++        }
++    }
++
++    // the one-token weight shapes of a 2048-wide MoE layer: dense q8_0 parts, the f32 router, eight experts of 256
++    for (int n : {1, 3}) {
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 260,    n, 8192, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 8192,   n, 256,  {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 12288,  n, 2048, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 8192,   n, 2048, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 2048,   n, 4096, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 512,    n, 2048, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 2048,   n, 512,  {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 64,     n, 2048, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32,  GGML_TYPE_F32, 256,    n, 2048, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 248320, n, 2048, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_IQ4_XS, GGML_TYPE_F32, 256, 8, false, 512,  n, 2048));
++        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q5_K,   GGML_TYPE_F32, 256, 8, false, 2048, n, 512));
++    }
++
++    // q4_K on small and short matrices
++    for (int n : {1, 2, 3, 5, 9}) {
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 2048, n, 2048, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 1024, n, 4096, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 4096, n, 1024, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 512,  n, 2048, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 64,   n, 4096, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 2048, n, 512,  {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 202048, n, 6656, {1, 1}, {1, 1}));
++    }
++
++    // q4_K over the weight shapes of a 6656-wide model, by column count
++    for (int n : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 20, 24, 28, 32, 40, 48, 64, 96, 128, 256, 512}) {
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 19968, n, 6656,  {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 6656,  n, 19968, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 4096,  n, 6656,  {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 6656,  n, 4096,  {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 256,   n, 6656,  {1, 1}, {1, 1}));
++    }
++
+     // Q4_K multi-column mat-vec
+     for (int64_t m : {4096, 6144, 6272, 14336}) {
+         for (int bs : {1, 2, 3, 4, 8}) {
+             test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, m, bs, 4096, {1, 1}, {1, 1}));
+         }
+     }
+ 
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F8_E4M3, GGML_TYPE_BF16, 128, 8, false, 768, 64, 2048));
+@@ -16851,16 +16931,35 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+ 
+     // GCN sparse attention break-even for multiple query tokens.
+     for (int64_t kv : {16384, 32768, 65536}) {
+         for (int64_t nq : {1, 2, 4, 8, 16, 32, 64}) {
+             test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, kv, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 2048));
+         }
+     }
+ 
++    // Qwen QSA with a few query rows (draft verification, parallel sequences) near the selection size.
++    for (int64_t kv : {4096, 8192}) {
++        for (int64_t nq : {2, 4, 8, 16, 32, 64}) {
++            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, kv, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 2048));
++        }
++    }
++    for (int64_t kv : {6144, 12288}) {
++        for (int64_t nq : {256, 1024}) {
++            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, kv, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 2048));
++        }
++    }
++
++    // Qwen QSA prefill: whole ubatches of query rows, each with its own selection.
++    for (int64_t kv : {4096, 8192, 16384, 32768}) {
++        for (int64_t nq : {256, 1024}) {
++            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, kv, nq, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 2048));
++        }
++    }
++
+     // Sparse flash attention (n_kv_max hint) decode across KV depths.
+     // Shapes: 576/512 DeepSeek MLA, 512/512 DeepSeek-V4/GLM-5.2, 256/256 gqa12 Qwen QSA.
+     for (int64_t kv : {4096, 16384, 32768}) {
+         test_cases.emplace_back(new test_flash_attn_ext(512, 512, 1, { 8, 1}, kv, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false,  512));
+         test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {16, 1}, kv, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, true,   512));
+         test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, kv, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 1, 2, 3}, true, false, 2048));
+         test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, kv, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 2048));
+         test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, kv, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 1, 2, 3}, true, false, 2048));

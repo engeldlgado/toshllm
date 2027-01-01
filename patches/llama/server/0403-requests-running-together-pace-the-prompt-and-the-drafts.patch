@@ -1,0 +1,205 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 24ab556aa..2cefe7d28 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -19,24 +19,60 @@
+ static int32_t prefill_share(int32_t n_ubatch) {
+     static const int32_t v = [] {
+         const char * e = getenv("TOSH_PREFILL_SHARE");
+         return e ? atoi(e) : -1;
+     }();
+     return v < 0 ? n_ubatch : v;
+ }
+ 
++// TOSH_PREFILL_SHARE_GEN=N: prompt tokens per step while at least one other request is writing its answer
++// (unset or 0 = same as TOSH_PREFILL_SHARE). A writing stream gets one token per step, so the size of a step sets
++// how fast answers keep coming while a long prompt is read. Prompts that are read while nobody writes keep the
++// larger share
++static int32_t prefill_share_gen() {
++    static const int32_t v = [] {
++        const char * e = getenv("TOSH_PREFILL_SHARE_GEN");
++        return e ? atoi(e) : 0;
++    }();
++    return v;
++}
++
++// TOSH_PREFILL_GEN_STEPS=N: after a step that advanced a prompt while an answer was being written, the next N
++// steps carry only the answers' tokens (unset or 0 = off). On a card where a pass of one row is cheap and a pass
++// of hundreds is efficient per token but slow, a few writing steps between two reading steps keep an answer
++// moving at little cost to the reader; shrinking the reading step instead pays the fixed cost of a wide pass
++// for every answer token
++static int32_t prefill_gen_steps() {
++    static const int32_t v = [] {
++        const char * e = getenv("TOSH_PREFILL_GEN_STEPS");
++        return e ? atoi(e) : 0;
++    }();
++    return v;
++}
++
+ // TOSH_PREFIX_COPY=0: a new request never takes a shared prefix from a busy slot
+ static bool prefix_copy() {
+     static const bool v = [] {
+         const char * e = getenv("TOSH_PREFIX_COPY");
+         return !e || strcmp(e, "0") != 0;
+     }();
+     return v;
+ }
++
++// TOSH_SPEC_MAX_STREAMS=N: a slot starts a new draft only while at most N requests are in flight (0 or unset =
++// always). On a card where a verify row costs a share of a pass, more streams than that are faster when the
++// rows go to the streams themselves
++static int32_t spec_max_streams() {
++    static const int32_t v = [] {
++        const char * e = getenv("TOSH_SPEC_MAX_STREAMS");
++        return e ? atoi(e) : 0;
++    }();
++    return v;
++}
+ #include "common.h"
+ #include "fit.h"
+ #include "llama.h"
+ #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
+ #include "log.h"
+ #include "sampling.h"
+ #include "speculative.h"
+ #include "mtmd.h"
+@@ -1197,16 +1233,19 @@ private:
+     common_context_seq_rm_type ctx_dft_seq_rm_type = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
+ 
+     common_speculative_ptr spec;
+ 
+     bool add_bos_token = true;
+ 
+     int32_t n_ctx; // total context for all clients / slots
+ 
++    // writing-only steps left before prompts advance again (TOSH_PREFILL_GEN_STEPS)
++    int32_t tosh_gen_steps_left = 0;
++
+     // set to llama_model_n_swa(model)
+     // if swa_full is enabled, this is set to 0 to simulate a non-SWA model
+     int32_t n_swa;
+ 
+     // n_swa for server_prompt::get_reuse(): 0 with a recurrent state, which holds one position only
+     int32_t n_swa_reuse;
+ 
+     // slots / clients
+@@ -4098,16 +4137,24 @@ private:
+         batch.clear();
+ 
+         // track if given slot can be batched with slots already in the batch
+         auto & slot_batched = batch.slot_batched;
+ 
+         std::vector<server_slot *> generating;
+         std::vector<server_slot *> drafting;
+ 
++        // with TOSH_SPEC_MAX_STREAMS, no new draft is started while more requests than that are in flight; a draft
++        // that is already out is still verified
++        int n_in_flight = 0;
++        for (const auto & slot : slots) {
++            n_in_flight += slot.is_processing();
++        }
++        const bool spec_hold = spec_max_streams() > 0 && n_in_flight > spec_max_streams();
++
+         // determine which slots are generating and drafting
+         iterate(slots, [&](server_slot & slot) {
+             if (slot.state != SLOT_STATE_GENERATING || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
+                 return;
+             }
+ 
+             if (slot.audio_stream && !slot_audio_step(slot)) {
+                 return; // waiting for audio, or the stream ended
+@@ -4136,17 +4183,17 @@ private:
+                     // stale candidates: a replay never reads them, a new draft refills them
+                     slot.spec_draft_q.clear();
+ 
+                     if (!slot.spec_draft.empty()) {
+                         // we have a previous (partial) draft to reuse
+                         if (use_ckpt_tgt) {
+                             GGML_ASSERT(!slot.spec_ckpt.empty());
+                         }
+-                    } else {
++                    } else if (!spec_hold) {
+                         GGML_ASSERT(slot.spec_i_batch.empty());
+ 
+                         slot.spec_ckpt.update_pos(
+                                 slot.prompt.n_tokens(),
+                                 llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id),
+                                 llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id));
+ 
+                         if (use_ckpt_dft) {
+@@ -4239,37 +4286,49 @@ private:
+         int32_t n_batch  = llama_n_batch(ctx_tgt);
+         int32_t n_ubatch = llama_n_ubatch(ctx_tgt);
+ 
+         auto & alora_scale       = batch.alora_scale;
+         auto & alora_disabled_id = batch.alora_disabled_id;
+ 
+         // with two or more requests in flight, prompts advance a share per step, so the slots that generate are not
+         // held for a whole n_batch
+-        int n_active = 0;
++        int n_active  = 0;
++        int n_writing = 0;
+         for (const auto & slot : slots) {
+-            n_active += slot.is_processing();
++            n_active  += slot.is_processing();
++            n_writing += slot.is_processing() && slot.state == SLOT_STATE_GENERATING;
+         }
+-        const int32_t n_share  = prefill_share(n_ubatch);
++        const int32_t n_share  = n_writing > 0 && prefill_share_gen() > 0 ? prefill_share_gen() : prefill_share(n_ubatch);
+         const bool    sharing  = n_share > 0 && n_active >= 2;
+         const int32_t n_shared = std::min<int32_t>(n_batch, batch.size() + n_share);
+ 
+         // while sharing, prompts take their turn in the order their requests came in
+         std::vector<server_slot *> fill_order;
+         for (auto & slot : slots) {
+             fill_order.push_back(&slot);
+         }
+         if (sharing) {
+             std::stable_sort(fill_order.begin(), fill_order.end(), [](const server_slot * a, const server_slot * b) {
+                 return (a->task ? a->task->id : INT_MAX) < (b->task ? b->task->id : INT_MAX);
+             });
+         }
+ 
++        // writing-only steps between two reading steps, see prefill_gen_steps()
++        if (n_writing == 0 || !sharing) {
++            tosh_gen_steps_left = 0;
++        }
++        const bool holding = tosh_gen_steps_left > 0 && batch.size() > 0;
++        if (holding) {
++            tosh_gen_steps_left--;
++        }
++        const int32_t n_rows_writing = batch.size();
++
+         // next, batch any pending prompts without exceeding n_batch
+-        if (params_base.cont_batching || batch.size() == 0) {
++        if (!holding && (params_base.cont_batching || batch.size() == 0)) {
+             bool add_ok = true; // false means the batch is full, skip remaining slots
+ 
+             iterate(fill_order, [&](server_slot & slot) {
+                 if (!add_ok || batch.size() >= n_batch) {
+                     return; // batch is full, skip remaining slots
+                 }
+ 
+                 if (!slot.is_processing() || slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
+@@ -4873,16 +4932,21 @@ private:
+                     }
+                 }
+ 
+                 if (!slot_batched) {
+                     slot_batched = &slot;
+                 }
+             });
+         }
++
++        // a prompt advanced while an answer was being written: the next steps belong to the answers
++        if (sharing && n_writing > 0 && batch.size() > n_rows_writing) {
++            tosh_gen_steps_left = prefill_gen_steps();
++        }
+     }
+ 
+     // see https://github.com/ggml-org/llama.cpp/pull/29969
+     // TODO @ngxson : maybe remove this once we use "mixed" batch everywhere
+     bool use_mixed_batch() const {
+         return !llama_get_memory(ctx_tgt) || !llama_get_causal_attn(ctx_tgt);
+     }
+ 

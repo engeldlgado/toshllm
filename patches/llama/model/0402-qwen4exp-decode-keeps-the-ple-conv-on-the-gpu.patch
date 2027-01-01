@@ -1,0 +1,156 @@
+diff --git a/src/models/models.h b/src/models/models.h
+index 194e63086..65f5d4ddf 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3252,16 +3252,17 @@ struct llama_model_qwen4exp : public llama_model_base {
+ 
+         ggml_tensor * build_inp_ple(
+   const llama_memory_hybrid_idx_context * mctx_hyb);
+ 
+         ggml_tensor * build_ple(
+              llm_graph_input_rs * inp,
+                     ggml_tensor * emb,
+                     ggml_tensor * hidden,
++                    ggml_tensor * conv_w,
+                             int   il);
+ 
+         // returns pair of qkv, z
+         std::pair<ggml_tensor *, ggml_tensor *> build_qkvz(
+                     ggml_tensor * input,
+                             int   il);
+     };
+ 
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 322522b40..241d87f3a 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -384,20 +384,30 @@ llama_model_qwen4exp::graph::build_hc_mix(
+     cb(xn, "hc_norm", il);
+ 
+     ggml_tensor * lo = nullptr;
+     ggml_tensor * inject = nullptr;
+     if (w_down_inject) {
+         // one matmul for both: the hc_down rows, then the hc_inject rows
+         const int64_t n_lo = w_down_inject->ne[1] - hc;
+         ggml_tensor * lo_inject = build_lora_mm(w_down_inject, xn);
+-        // scale the combined rows before the split; both lo and inject use 1/hc
+-        lo_inject = ggml_scale(ctx0, lo_inject, 1.0f / (float) hc);
+-        lo     = ggml_view_2d(ctx0, lo_inject, n_lo, nt, lo_inject->nb[1], 0);
+-        inject = ggml_view_2d(ctx0, lo_inject, hc, nt, lo_inject->nb[1], ggml_row_size(lo_inject->type, n_lo));
++        static const bool split_scale = getenv("TOSH_HC_SPLIT_SCALE_DISABLE") == nullptr;
++        if (nt == 1 && split_scale) {
++            // one token: both halves are contiguous, so each takes its own 1/hc and the scale joins the
++            // activation that follows it in one kernel (silu here, sigmoid and the 2x in build_hc_combine)
++            lo     = ggml_view_2d(ctx0, lo_inject, n_lo, nt, lo_inject->nb[1], 0);
++            inject = ggml_view_2d(ctx0, lo_inject, hc, nt, lo_inject->nb[1], ggml_row_size(lo_inject->type, n_lo));
++            lo     = ggml_scale(ctx0, lo,     1.0f / (float) hc);
++            inject = ggml_scale(ctx0, inject, 1.0f / (float) hc);
++        } else {
++            // scale the combined rows before the split; both lo and inject use 1/hc
++            lo_inject = ggml_scale(ctx0, lo_inject, 1.0f / (float) hc);
++            lo     = ggml_view_2d(ctx0, lo_inject, n_lo, nt, lo_inject->nb[1], 0);
++            inject = ggml_view_2d(ctx0, lo_inject, hc, nt, lo_inject->nb[1], ggml_row_size(lo_inject->type, n_lo));
++        }
+         cb(inject, "hc_inject", il);
+     } else {
+         lo = ggml_scale(ctx0, build_lora_mm(w_down, xn), 1.0f / (float) hc);
+     }
+     lo = ggml_silu(ctx0, lo);
+     ggml_tensor * gate = build_lora_mm(w_up, lo);
+     cb(gate, "hc_gate", il);
+ 
+@@ -477,16 +487,31 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     const auto * mctx_hyb = static_cast<const llama_memory_hybrid_idx_context *>(inp->mctx);
+ 
+     const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
+     if (mctx_idx) {
+         GGML_ASSERT(mctx_idx->get_n_kv() == inp->mctx->get_attn()->get_n_kv() &&
+                 "the indexer cache must track the attention cache cell for cell");
+     }
+ 
++    // decode: the PLE conv runs as a broadcast product over an F32 copy of its taps (see build_ple).
++    // the taps live on the host, so the copy is built first and lands in the split of the graph inputs;
++    // made inside the layer it would cut the graph there
++    // one copy per PLE layer: each layer has taps of its own
++    std::vector<ggml_tensor *> ple_conv_w(n_layer, nullptr);
++    if (hparams.ple_n_heads > 0 && n_tokens <= 32 && getenv("TOSH_PLE_CONV_MUL_MAT") == nullptr) {
++        for (int il = 0; il < n_layer; ++il) {
++            if (hparams.is_ple(il)) {
++                ggml_tensor * w = model.layers[il].ple_conv1d;
++                ple_conv_w[il] = w->type == GGML_TYPE_F32 ? w : ggml_cast(ctx0, w, GGML_TYPE_F32);
++                ggml_build_forward_expand(gf, ple_conv_w[il]);
++            }
++        }
++    }
++
+     ggml_tensor * ple_emb = nullptr;
+     if (hparams.ple_n_heads > 0) {
+         ple_emb = build_inp_ple(mctx_hyb);
+         // make sure ple_emb and build_inp_embd are in the same graph split
+         ggml_build_forward_expand(gf, ple_emb);
+     }
+ 
+     ggml_tensor * inpL = build_inp_embd(model.tok_embd);
+@@ -514,17 +539,17 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+     for (int il = 0; il < n_layer; ++il) {
+         if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
+             cb(res->t_layer_inp[il], "layer_inp", il);
+             ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+         }
+ 
+         if (hparams.is_ple(il)) {
+-            res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, il);
++            res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, ple_conv_w[il], il);
+         }
+ 
+         hc_mix attn_mix = build_hc_mix(res_hc,
+                 model.layers[il].hc_attn_norm,
+                 model.layers[il].hc_attn_down,
+                 model.layers[il].hc_attn_up,
+                 model.layers[il].hc_attn_inject,
+                 model.layers[il].hc_attn_down_inject,
+@@ -1526,16 +1551,17 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
+ 
+     return emb;
+ }
+ 
+ ggml_tensor * llama_model_qwen4exp::graph::build_ple(
+         llm_graph_input_rs * inp,
+         ggml_tensor *        emb,
+         ggml_tensor *        hidden,
++        ggml_tensor *        conv_w,
+         int                  il) {
+     const int64_t hc      = hparams.dsv4_hc_mult;
+     const int64_t hc_dim  = hc * n_embd;
+ 
+     ggml_tensor * key   = build_lora_mm(model.layers[il].ple_key,   emb);
+     ggml_tensor * value = build_lora_mm(model.layers[il].ple_value, emb);
+ 
+     // both norms group over one hc stream, with a [n_embd, hc] weight
+@@ -1585,17 +1611,24 @@ ggml_tensor * llama_model_qwen4exp::graph::build_ple(
+             hist, hc_dim, il);
+ 
+     ggml_tensor * w = model.layers[il].ple_conv1d;
+ 
+     ggml_tensor * padded2 = ggml_reshape_3d(ctx0, padded, padded->ne[0], 1, hc_dim * n_seqs);
+     ggml_tensor * kshape = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, kern, 1);
+     ggml_tensor * im = ggml_im2col(ctx0, kshape, padded2, 1, 0, 0, 0, dil, 0, false, GGML_TYPE_F32);
+     ggml_tensor * x = ggml_reshape_4d(ctx0, im, kern, n_seq_tokens, hc_dim, n_seqs);
+-    ggml_tensor * y = ggml_mul_mat(ctx0, w, x);
++    ggml_tensor * y;
++    if (conv_w) {
++        // decode: a kern-wide mul_mat runs on the CPU for backends whose mat-vec kernels need wider rows,
++        // which splits the graph and stalls every token. the same sum as a broadcast product stays on one backend
++        y = ggml_sum_rows(ctx0, ggml_mul(ctx0, x, conv_w));
++    } else {
++        y = ggml_mul_mat(ctx0, w, x);
++    }
+     y = ggml_cont(ctx0, ggml_permute(ctx0, y, 2, 1, 0, 3));
+     ggml_tensor * conv_out = ggml_reshape_3d(ctx0, y, hc_dim, n_seq_tokens, n_seqs);
+ 
+     conv_out = ggml_silu(ctx0, conv_out);
+     conv_out = ggml_reshape_3d(ctx0, conv_out, n_embd, hc, n_tokens);
+     cb(conv_out, "ple_conv_out", il);
+ 
+     return ggml_add(ctx0, hidden, ggml_add(ctx0, gated, conv_out));
