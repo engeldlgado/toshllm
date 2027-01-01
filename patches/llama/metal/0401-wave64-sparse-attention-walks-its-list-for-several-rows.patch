@@ -1,0 +1,75 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 15e5e5dbf..05e20a98b 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -6063,17 +6063,31 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+     // wave32 rides on simdgroup_reduction; wave64 uses the _w64 instantiations and
+     // is gated by wave64_decode (simdgroup_reduction is forced off there).
+     const bool fa_amd_width_ok = props_dev->simd_width == 32
+         ? props_dev->has_simdgroup_reduction
+         : props_dev->wave64_decode;
+     // sparse attention (QSA / DeepSeek-V4): the mask already carries the selection, the
+     // index kernel compacts it and the vec kernel walks the list instead of the whole cache
+     const int amd_n_kv_max = ggml_metal_op_flash_attn_ext_n_kv_max_sparse(op);
+-    const bool amd_sparse  = amd_n_kv_max > 0 && ne01 == 1;
++    // several query rows: each walks its own index list once the cache is deep enough that the dense
++    // kernels lose to it. Against the per-row kernels that is two selections deep; against the prefill
++    // kernel a Qwen4 prefill turns at five to six. Both were measured on 64 lanes only, so other
++    // cards keep the dense kernels. TOSH_FA_AMD_SPARSE_ROWS=<kv> sets that cache depth for every
++    // row count on any card, 0 keeps the dense kernels
++    static const int64_t amd_sparse_rows_env = []() {
++        const char * s = TOSH_ENV("TOSH_FA_AMD_SPARSE_ROWS");
++        return s ? (int64_t) atoll(s) : (int64_t) -1;
++    }();
++    const int64_t amd_sparse_rows_min_kv = amd_sparse_rows_env >= 0 ? amd_sparse_rows_env
++                                         : props_dev->simd_width != 64 ? 0
++                                         : (ne01 >= 32 ? (int64_t) amd_n_kv_max*11/2 : (int64_t) amd_n_kv_max*2);
++    const bool amd_sparse_rows = amd_n_kv_max > 0 && ne01 > 1 &&
++                                 amd_sparse_rows_min_kv > 0 && ne11 >= amd_sparse_rows_min_kv;
++    const bool amd_sparse  = amd_n_kv_max > 0 && (ne01 == 1 || amd_sparse_rows);
+     const int amd_n_kv_pad = amd_sparse ? GGML_PAD(amd_n_kv_max, OP_FLASH_ATTN_EXT_VEC_NCPSG) : 0;
+ 
+     if (TOSH_ENV("TOSH_FA_AMD") != NULL && fa_amd_pipeline[0] != '\0' &&
+         !props_dev->has_simdgroup_mm && fa_amd_width_ok &&
+         !has_bias) {
+ 
+         ggml_metal_kargs_flash_attn_ext_amd args = {
+             /*.ne01          =*/ ne01,
+@@ -6134,17 +6148,17 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         // 16-lane query groups, so the same specialization works on wave32
+         // (8 physical simdgroups) and wave64 (4 physical simdgroups).
+         if (TOSH_ENV("TOSH_FA_PF_DEBUG") != nullptr) {
+             fprintf(stderr, "FA_PF gate dk=%d dv=%d ne01=%d head_ok=%d ktype=%s vtype=%s\n",
+                     (int) ne00, (int) ne20, (int) ne01, (int) fa_pf_head_ok,
+                     ggml_type_name(op->src[1]->type), ggml_type_name(op->src[2]->type));
+         }
+         if ((props_dev->simd_width == 32 || props_dev->simd_width == 64) &&
+-            ne01 >= 32 && fa_pf_head_ok && TOSH_ENV("TOSH_FA_PF_DISABLE") == NULL) {
++            ne01 >= 32 && fa_pf_head_ok && !amd_sparse_rows && TOSH_ENV("TOSH_FA_PF_DISABLE") == NULL) {
+             char fa_pf_pipeline[80];
+             bool fa_pf_asym = false;
+             if (fa_pf_mla) {
+                 snprintf(fa_pf_pipeline, sizeof(fa_pf_pipeline), "kernel_flash_attn_ext_pf_amd_dk576_dv512_k%s_vf16",
+                          ggml_metal_fa_amd_type_suffix(op->src[1]->type));
+                 fa_pf_asym = true;
+             } else if (ne20 != ne00) {
+                 snprintf(fa_pf_pipeline, sizeof(fa_pf_pipeline), "kernel_flash_attn_ext_pf_amd_dk%d_dv%d_k%s_v%s",
+@@ -6242,17 +6256,17 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+                                                          props_dev->simd_width, 256/props_dev->simd_width, 1);
+ 
+                 return 1;
+             }
+         }
+ 
+         // prefill goes to the tile kernel (K/V shared across 16 queries);
+         // decode keeps the per-query vec kernel
+-        if (ne01 >= 16 && TOSH_ENV("TOSH_FA_TILE_DISABLE") == NULL) {
++        if (ne01 >= 16 && !amd_sparse_rows && TOSH_ENV("TOSH_FA_TILE_DISABLE") == NULL) {
+             char fa_tile_pipeline[80];
+             if (ne20 != ne00) {
+                 // MLA heads carry the value width in the name: 576/512 and 320/256
+                 snprintf(fa_tile_pipeline, sizeof(fa_tile_pipeline), "kernel_flash_attn_ext_tile_amd_dk%d_dv%d_k%s_v%s%s",
+                          (int) ne00, (int) ne20,
+                          ggml_metal_fa_amd_type_suffix(op->src[1]->type), ggml_metal_fa_amd_type_suffix(op->src[2]->type),
+                          props_dev->simd_width == 64 ? "_w64" : "");
+             } else {

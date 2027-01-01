@@ -1,0 +1,106 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 2cefe7d28..2ae0739e9 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -119,16 +119,56 @@ static common_speculative_output_limits server_output_limits(const common_params
+     auto result = common_speculative_get_output_limits(
+             params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative));
+ 
+     result.total   = std::max<int32_t>(1, result.total);
+     result.per_seq = std::max<int32_t>(1, result.per_seq);
+     return result;
+ }
+ 
++// TOSH_LOGIT_CHECK=1: log a fingerprint of the first logits of each answer. =2: also scan every later token for a
++// non-finite logit. The same prompt read by the same build gives the same first logits, so a difference between two
++// runs shows a fault in the read even when the answer still looks right
++static int tosh_logit_check_level() {
++    static const int v = [] {
++        const char * e = getenv("TOSH_LOGIT_CHECK");
++        return e ? atoi(e) : 0;
++    }();
++    return v;
++}
++
++static void tosh_logit_check(llama_context * ctx, int idx, int slot_id, int n_gen, const char * path) {
++    const float * logits = llama_get_logits_ith(ctx, idx);
++    if (logits == nullptr) {
++        return;
++    }
++    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
++    int    n_bad = 0;
++    int    arg   = -1;
++    float  mx    = 0.0f;
++    double sum   = 0.0;
++    for (int i = 0; i < n_vocab; ++i) {
++        const float v = logits[i];
++        if (!std::isfinite(v)) {
++            n_bad++;
++            continue;
++        }
++        sum += v;
++        if (arg < 0 || v > mx) {
++            mx  = v;
++            arg = i;
++        }
++    }
++    if (n_bad > 0 || n_gen < 4) {
++        uint32_t bits = 0;
++        memcpy(&bits, &mx, sizeof(bits));
++        SRV_WRN("tosh-logit slot=%d %s n=%d top=%d max=%.6f bits=%08x sum=%.6f nonfinite=%d\n", slot_id, path, n_gen, arg, mx, bits, sum, n_bad);
++    }
++}
++
+ // a checkpoint restore dropped tokens the target had accepted - re-accept them rather than verify again
+ static std::vector<llama_token> server_accept_replay(
+         common_sampler * smpl,
+         llama_context * ctx,
+         const std::vector<int32_t> & idxs,
+         const llama_tokens & draft) {
+     GGML_ASSERT(idxs.size() == draft.size() + 1);
+ 
+@@ -5212,16 +5252,20 @@ private:
+ 
+             if (slot.can_speculate() && !slot.spec_draft.empty()) {
+                 return; // sample using speculative decoding
+             }
+ 
+             // shifted according to the current sub-batch
+             const int tok_idx = slot.i_batch - off;
+ 
++            if (tosh_logit_check_level() >= 2 || (tosh_logit_check_level() == 1 && slot.stats.n_gen < 4)) {
++                tosh_logit_check(slot.ctx_tgt, tok_idx, slot.id, (int) slot.stats.n_gen, "plain");
++            }
++
+             llama_token id;
+             {
+                 scoped_timer timer(t_sampl, n_sampl);
+                 id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+             }
+ 
+             slot.i_batch = -1;
+ 
+@@ -5279,16 +5323,23 @@ private:
+             // verify and try to accept the draft
+             {
+                 common_sampler_ptr smpl_save(common_sampler_clone(slot.smpl.get()));
+ 
+                 GGML_ASSERT(spec_i_batch.size() == n_draft + 1);
+                 GGML_ASSERT(slot.spec_draft_q.empty() || (slot.spec_draft_q.size() == slot.spec_draft.size()));
+                 const auto & synth_probs = common_speculative_get_synth_probs(spec.get());
+ 
++                if (tosh_logit_check_level() >= 2) {
++                    // past the first tokens this only reports a non-finite logit
++                    for (const int32_t ib : spec_i_batch) {
++                        tosh_logit_check(slot.ctx_tgt, ib, slot.id, 4 + (int) slot.stats.n_gen, "draft");
++                    }
++                }
++
+                 // drafters that fill no distribution fall back here
+                 const bool use_rejection = slot.use_spec_rejection() && !slot.spec_draft_q.empty();
+ 
+                 std::vector<llama_token> accepted;
+                 if (!synth_probs.empty()) {
+                     // synthetic acceptance replaces verification entirely, so it comes first
+                     accepted = server_sample_and_accept_synth(
+                             slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft,

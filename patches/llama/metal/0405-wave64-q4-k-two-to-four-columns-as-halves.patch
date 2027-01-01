@@ -1,0 +1,441 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 1b6716669..ce1ea4cda 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1834,18 +1834,67 @@ int ggml_metal_mv_q4k_rw(const ggml_tensor * op, int simd_width, int * nr0) {
+         if (!((nw > 512 && nw <= 640) || (nw > 768 && nw <= 896))) {
+             *nr0 = r;
+             break;
+         }
+     }
+     return 1;
+ }
+ 
++// q4_K on 64 lanes, 2 to 4 columns a pass as halves, 16 weights of one sub-block a lane (kernel_mul_mv_q4_K_f32_hs16_c<NC>_r<NR0>_w64).
++// From 5 columns its registers no longer fit 4 rows a wave and the 8-weight kernel below is as fast.
++// Off unless TOSH_Q4K_HS is set: =0 takes the columns and rows of the table, =NC,NR0[,MAX] runs NC columns a pass and NR0 rows a wave
++// from 2 to MAX columns. Returns the columns a pass, 0 when another kernel takes the op.
++int ggml_metal_mv_q4k_hs(const ggml_tensor * op, int simd_width, int * nr0) {
++    struct hs_shape { int on, nc, nr0, max; };
++    static const hs_shape env = []() {
++        hs_shape f = { 0, 0, 0, 0 };
++        if (const char * e = TOSH_ENV("TOSH_Q4K_HS")) {
++            f.on = 1;
++            if (sscanf(e, "%d,%d,%d", &f.nc, &f.nr0, &f.max) >= 2 && f.nc >= 2 && f.nc <= 4 && f.nr0 >= 3 && f.nr0 <= 5) {
++                if (f.max == 0) {
++                    f.max = f.nc;
++                }
++            } else {
++                f.nc = 0;
++            }
++        }
++        return f;
++    }();
++    const ggml_tensor * a = op->src[0];
++    const ggml_tensor * b = op->src[1];
++    if (!env.on || simd_width != 64 || a->type != GGML_TYPE_Q4_K || b->type != GGML_TYPE_F32 ||
++        a->ne[0] % 256 != 0 || a->ne[2] != 1 || a->ne[3] != 1 || b->ne[2] != 1 || b->ne[3] != 1 ||
++        b->nb[0] != sizeof(float) || ggml_is_transposed(a) || ggml_is_transposed(b) ||
++        ggml_nbytes(a) >= (1ull << 32) || ggml_nbytes(b) >= (1ull << 32)) {
++        return 0;
++    }
++    const int     ne11 = (int) b->ne[1];
++    const int64_t ne01 = a->ne[1];
++    if (env.nc > 0) {
++        if (ne11 < 2 || ne11 > env.max || ne01 < 16) {
++            return 0;
++        }
++        *nr0 = env.nr0;
++        return env.nc;
++    }
++    if (ne01 < 2048 || ne11 < 2 || ne11 > 4) {
++        return 0;
++    }
++    // 5 rows a wave only where the registers allow it and the matrix has rows enough to fill the card: 3 columns of a tall matrix
++    *nr0 = (ne11 == 3 && ne01 > 8192) ? 5 : 4;
++    return ne11;
++}
++
+ int ggml_metal_mv_hq(const ggml_tensor * op, int simd_width, int * nr0) {
+     static const bool disabled = TOSH_ENV("TOSH_Q4K_HQ_DISABLE") != nullptr;
++    // the 16-weight half mat-vec takes the op when it is on
++    if (int hs_nr0 = 0; ggml_metal_mv_q4k_hs(op, simd_width, &hs_nr0) > 0) {
++        return 0;
++    }
+     const ggml_tensor * a = op->src[0];
+     const ggml_tensor * b = op->src[1];
+     const bool q4 = a->type == GGML_TYPE_Q4_K;
+     const bool kq = a->type == GGML_TYPE_Q5_K || a->type == GGML_TYPE_Q6_K || a->type == GGML_TYPE_IQ4_XS;
+     if (disabled || simd_width != 64 || !(q4 || kq) || b->type != GGML_TYPE_F32 ||
+         a->ne[0] % 256 != 0 || a->ne[2] != 1 || a->ne[3] != 1 || b->ne[2] != 1 || b->ne[3] != 1 ||
+         b->nb[0] != sizeof(float) || ggml_is_transposed(a) || ggml_is_transposed(b) ||
+         ggml_nbytes(a) >= (1ull << 32) || ggml_nbytes(b) >= (1ull << 32)) {
+@@ -2499,16 +2548,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+         nsg = 1;
+         static thread_local char rw_sfx[32];
+         snprintf(rw_sfx, sizeof(rw_sfx), "_rw_c1_r%d", rw_nr0);
+         suffix = rw_sfx;
+         w64 = true;
+         smem = 0;
+     }
+ 
++    char hs_sfx[32];
++    if (int hs_nr0 = 0; props->wave64_decode) {
++        if (const int nc = ggml_metal_mv_q4k_hs(op, simd_width, &hs_nr0); nc > 0) {
++            nr0 = hs_nr0;
++            nr1 = nc;
++            nsg = 1;
++            snprintf(hs_sfx, sizeof(hs_sfx), "_hs16_c%d_r%d", nc, hs_nr0);
++            suffix = hs_sfx;
++            w64 = true;
++            smem = 0;
++        }
++    }
++
+     char sfx[64];
+     if (w64) {
+         snprintf(sfx, sizeof(sfx), "%s_w64", suffix);
+         suffix = sfx;
+     }
+ 
+     snprintf(base, 256, "kernel_mul_mv_%s_%s%s", ggml_metal_tname_pair(lib, tsrc0, tsrc1), ggml_type_name(tsrc1), suffix);
+     const bool mxfp4_lut = ggml_metal_mxfp4_lut(lib, tsrc0);
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 0970ec753..ad22245b1 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -174,16 +174,17 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv
+ 
+ // rows per simdgroup of the few-column mat-vec for this type, lane width and column count,
+ // 0 if the batch does not take it
+ int ggml_metal_mv_nc2_rows(enum ggml_type type, int simd_width, int ne11, int ne01, int ne00);
+ int ggml_metal_mv_q4k_dq(enum ggml_type type, int simd_width, int ne11, int ne01, int ne00, int * nr0, int * nq, int * cs);
+ int ggml_metal_mv_kq_dq(enum ggml_type type, int simd_width, int ne11, int ne01, int ne00, int * nr0, int * nq);
+ int ggml_metal_mv_hq(const struct ggml_tensor * op, int simd_width, int * nr0);
+ int ggml_metal_mv_q4k_rw(const struct ggml_tensor * op, int simd_width, int * nr0);
++int ggml_metal_mv_q4k_hs(const struct ggml_tensor * op, int simd_width, int * nr0);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_tosh_topk_moe     (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax_part       (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax_final      (ggml_metal_library_t lib);
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 71c1673a5..ca3dffbf3 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3778,16 +3778,20 @@ static int ggml_metal_op_mul_mat_mma(ggml_metal_op_t ctx, int idx) {
+ }
+ 
+ // the generic mat-vec kernel, or its 2-row Q4_0 variant if nc
+ // room after the data of a mul_mat for its activations as halves, 0 when the op does not take that mat-vec
+ size_t ggml_metal_op_mul_mat_extra_hq(const ggml_tensor * op, int simd_width) {
+     assert(op->op == GGML_OP_MUL_MAT);
+ 
+     int nr0 = 0;
++    // the 16-weight half mat-vec keeps its activations there as halves in lane order
++    if (ggml_metal_mv_q4k_hs(op, simd_width, &nr0) > 0) {
++        return GGML_PAD(op->src[1]->ne[0]*op->src[1]->ne[1]*sizeof(uint16_t), 32) + 64;
++    }
+     // the one-column q4_K mat-vec keeps its activations there as floats in lane order
+     if (ggml_metal_mv_q4k_rw(op, simd_width, &nr0) > 0) {
+         // with room to start them on a 64-byte line
+         return GGML_PAD(op->src[1]->ne[0]*op->src[1]->ne[1]*sizeof(float), 32) + 64;
+     }
+     if (ggml_metal_mv_hq(op, simd_width, &nr0) == 0) {
+         return 0;
+     }
+@@ -3862,16 +3866,39 @@ static int ggml_metal_op_mul_mat_mv(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_dispatch_threadgroups(enc, (ne00/8 + 63)/64, ne11, 1, 64, 1, 1);
+ 
+         // the mat-vec reads what this pass wrote
+         ggml_metal_op_concurrency_reset(ctx);
+ 
+         bid_src1 = bid_hq;
+     }
+ 
++    // the 16-weight half mat-vec reads src1 as halves in the order of its lanes: a pass writes them after the data of the op
++    if (int hs_nr0 = 0; ggml_metal_device_get_props(ctx->dev)->wave64_decode &&
++        ggml_metal_mv_q4k_hs(op, ggml_metal_device_get_props(ctx->dev)->simd_width, &hs_nr0) > 0) {
++        const char * cvt = "kernel_mul_mv_q4_K_hs_cvt";
++        ggml_metal_pipeline_with_params pipeline_cvt = ggml_metal_library_get_pipeline(lib, cvt);
++        if (!pipeline_cvt.pipeline) {
++            pipeline_cvt = ggml_metal_library_compile_pipeline(lib, cvt, cvt, nullptr);
++        }
++
++        ggml_metal_buffer_id bid_hs = ggml_metal_get_buffer_id(op);
++        bid_hs.offs = GGML_PAD(bid_hs.offs + ggml_nbytes(op), 64);
++
++        ggml_metal_encoder_set_pipeline(enc, pipeline_cvt);
++        ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++        ggml_metal_encoder_set_buffer  (enc, bid_src1, 1);
++        ggml_metal_encoder_set_buffer  (enc, bid_hs,   2);
++        ggml_metal_encoder_dispatch_threadgroups(enc, ne00/256, ne11, 1, 64, 1, 1);
++
++        ggml_metal_op_concurrency_reset(ctx);
++
++        bid_src1 = bid_hs;
++    }
++
+     // the 32-weight mat-vec reads src1 in the order of its lanes: a pass writes that after the data of the op
+     if (int rw_nr0 = 0; ggml_metal_device_get_props(ctx->dev)->wave64_decode &&
+         ggml_metal_mv_q4k_rw(op, ggml_metal_device_get_props(ctx->dev)->simd_width, &rw_nr0) > 0) {
+         const char * cvt = "kernel_mul_mv_q4_K_rw_cvt";
+         ggml_metal_pipeline_with_params pipeline_cvt = ggml_metal_library_get_pipeline(lib, cvt);
+         if (!pipeline_cvt.pipeline) {
+             pipeline_cvt = ggml_metal_library_compile_pipeline(lib, cvt, cvt, nullptr);
+         }
+@@ -4456,16 +4483,20 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+     if (int hq_nr0 = 0; props_dev->wave64_decode && ggml_metal_mv_hq(op, props_dev->simd_width, &hq_nr0) > 0) {
+         return ggml_metal_op_mul_mat_mv(ctx, idx);
+     }
+ 
+     if (int rw_nr0 = 0; props_dev->wave64_decode && ggml_metal_mv_q4k_rw(op, props_dev->simd_width, &rw_nr0) > 0) {
+         return ggml_metal_op_mul_mat_mv(ctx, idx);
+     }
+ 
++    if (int hs_nr0 = 0; props_dev->wave64_decode && ggml_metal_mv_q4k_hs(op, props_dev->simd_width, &hs_nr0) > 0) {
++        return ggml_metal_op_mul_mat_mv(ctx, idx);
++    }
++
+     if (int dq_nr0 = 0, dq_nq = 0, dq_cs = 0; props_dev->wave64_decode && op->src[1]->type == GGML_TYPE_F32 &&
+         ggml_metal_mv_q4k_dq(op->src[0]->type, props_dev->simd_width, ne11, ne01, ne00, &dq_nr0, &dq_nq, &dq_cs) > 0) {
+         return ggml_metal_op_mul_mat_mv(ctx, idx);
+     }
+ 
+     if (int kq_nr0 = 0, kq_nq = 0; props_dev->wave64_decode && op->src[1]->type == GGML_TYPE_F32 &&
+         ggml_metal_mv_kq_dq(op->src[0]->type, props_dev->simd_width, ne11, ne01, ne00, &kq_nr0, &kq_nq) > 0) {
+         return ggml_metal_op_mul_mat_mv(ctx, idx);
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
+index 4b55d29da..077475efc 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
+@@ -1694,16 +1694,197 @@ kernel void kernel_mul_mv_q4_K_f32_rw_c1_r##NR0##_w64( \
+ 
+ Q4_K_MV_RW_C1_W64(4)
+ Q4_K_MV_RW_C1_W64(5)
+ Q4_K_MV_RW_C1_W64(6)
+ Q4_K_MV_RW_C1_W64(7)
+ Q4_K_MV_RW_C1_W64(8)
+ Q4_K_MV_RW_C1_W64(10)
+ 
++// q4_K on 64 lanes for 2 to 4 columns a pass, with weights and activations as halves.
++// A lane takes 16 weights that sit in one sub-block, so it decodes one scale and one min per row. A nibble becomes the half 1 + q/16 by
++// integer ops (its 4 bits land at the top of the mantissa of 1.0); one multiply and one subtract in halves then give the weight:
++// (1 + q/16)*(16*d*sc) - (dmin*mn + 16*d*sc). Bytes 0 and 2 of a word make one pair of halves and bytes 1 and 3 the other, so both
++// nibbles of a pair move by the same shift. The pass below writes the activations in that order.
++
++// the columns as halves in the order the lanes of the mat-vec read them: of each block the first 8 activations of every lane, then
++// the second 8; within every four, the order 0, 2, 1, 3
++kernel void kernel_mul_mv_q4_K_hs_cvt(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiitg[[thread_index_in_threadgroup]]) {
++    const int   blk = tgpig.x;
++    const short c8  = tiitg/2;
++    const short h4  = tiitg%2;
++    const short u   = c8/16;
++    const short it  = c8%16;
++
++    device const float * y = (device const float *)(src1 + tgpig.y*args.nb11) + blk*QK_K + 16*it + 8*u + 4*h4;
++    device       half  * d = (device half *) dst + (int64_t) tgpig.y*args.ne00 + blk*QK_K + 4*(int) tiitg;
++
++    // a value past the half range stays finite
++    const float4 a = clamp((float4) *(device const packed_float4 *) y, -65504.f, 65504.f);
++    *(device packed_half4 *) d = (half4) a.xzyw;
++}
++
++// the 16 weights of one row and lane as 8 pairs of halves. shs, mA, mB and shB pick the scale bits of the sub-block, sL and sR its nibble
++inline void q4_K_hs_row(device const char * xb, uint qoff, uint shs, uint mA, uint mB, uint shB, uint sL, uint sR, uint keep, thread vec<half, 2> * wp) {
++    const uint4 hdr = *(device const uint4 *) xb;
++    // with an integer op between the load and its use the read stays one 16-byte load
++    const uint4 q   = *(device const packed_uint4 *)(xb + qoff) & keep;
++
++    const half2 dm = as_type<half2>(hdr.x);
++    const uint  s0 = hdr.y >> shs;
++    const uint  s2 = hdr.z >> shs;
++    const uint  s4 = hdr.w >> shs;
++    const uint  sc = (s4 & mA) | ((s0 & mB) >> shB);
++    const uint  mn = ((s4 >> 4) & mA) | ((s2 & mB) >> shB);
++
++    const float e0 = 16.f*(float) dm[0]*(float) sc;
++    const half  hd = (half) e0;
++    const half  hm = (half)((float) dm[1]*(float) mn + e0);
++    const vec<half, 2> D = vec<half, 2>(hd, hd);
++    const vec<half, 2> M = vec<half, 2>(hm, hm);
++
++    FOR_UNROLL (short wi = 0; wi < 4; wi++) {
++        wp[2*wi]     = as_type<vec<half, 2>>(((q[wi] << sL) & 0x03C003C0u) | 0x3C003C00u)*D - M;
++        wp[2*wi + 1] = as_type<vec<half, 2>>(((q[wi] >> sR) & 0x03C003C0u) | 0x3C003C00u)*D - M;
++    }
++}
++
++// the 16 products of one row, lane and column: 8 to a half, joined in float
++inline float q4_K_hs_dot(thread vec<half, 2> * wp, thread vec<half, 2> * y) {
++    vec<half, 2> t = wp[0]*y[0];
++    FOR_UNROLL (short j = 1; j < 8; j++) {
++        t += wp[j]*y[j];
++    }
++    return (float) t[0] + (float) t[1];
++}
++
++// a wave holds the weights of its NR0 rows and streams the NC columns past them
++template<int NR0, int NC>
++void kernel_mul_mv_q4_K_f32_hs_w64_impl(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    constexpr short NG = 4;          // blocks a wave takes of each row
++    constexpr short NP = 8;          // pairs of halves per lane and column
++
++    const short ix = tiisg/16;
++    const short it = tiisg%16;
++    const short j  = it/2;           // sub-block
++    const short h  = it%2;           // its first or second 16 weights
++
++    const int nb = args.ne00/QK_K;
++
++    const int r1 = tgpig.y*NC;
++
++    // the last wave moves back to end on the last row, and writes only the rows no wave before it took
++    const int base_row  = (tgpig.x*NSG + (NSG > 1 ? (int) sgitg : 0))*NR0;
++    const int first_row = min(base_row, (int) args.ne01 - NR0);
++
++    device const char * x0 = src0 + (uint64_t) first_row*args.nb01;
++    const uint rstep = (uint) args.nb01;
++
++    // a column past the end reads the last one and is not written
++    uint yc[NC];
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        const int col = min(r1 + c, (int) args.ne11 - 1);
++        yc[c] = (uint) col*(uint) args.ne00*(uint) sizeof(half);
++    }
++
++    // all ones
++    const uint keep = args.ne00 > 0 ? 0xFFFFFFFFu : 0u;
++
++    // the quant bytes of the lane, and which nibble of them
++    const uint qoff = 16 + 32*(j/2) + 16*h;
++    const uint sL   = 6 - 4*(j & 1);
++    const uint sR   = 2 + 4*(j & 1);
++
++    // the scale bits of the sub-block
++    const uint shs = 8*(j & 3);
++    const uint mA  = j >= 4 ? 0x0fu : 0u;
++    const uint mB  = j >= 4 ? 0xc0u : 0x3fu;
++    const uint shB = j >= 4 ? 2u : 0u;
++
++    float sumf[NR0][NC];
++    FOR_UNROLL (short row = 0; row < NR0; row++) {
++        FOR_UNROLL (short c = 0; c < NC; c++) {
++            sumf[row][c] = 0.f;
++        }
++    }
++
++    for (int ib = ix; ib < nb; ib += NG) {
++        const uint yoff = ((uint) ib*QK_K + 8*(uint) it)*sizeof(half);
++        const uint boff = (uint) ib*sizeof(block_q4_K);
++
++        vec<half, 2> wr[NR0][NP];
++        FOR_UNROLL (short row = 0; row < NR0; row++) {
++            q4_K_hs_row(x0 + (boff + (uint) row*rstep), qoff, shs, mA, mB, shB, sL, sR, keep, wr[row]);
++        }
++
++        FOR_UNROLL (short c = 0; c < NC; c++) {
++            vec<half, 2> y[NP];
++            FOR_UNROLL (short u = 0; u < 2; u++) {
++                const uint4 yu = *(device const packed_uint4 *)(src1 + (yc[c] + yoff + (uint) u*256)) & keep;
++                FOR_UNROLL (short jj = 0; jj < 4; jj++) {
++                    y[4*u + jj] = as_type<vec<half, 2>>(yu[jj]);
++                }
++            }
++            FOR_UNROLL (short row = 0; row < NR0; row++) {
++                sumf[row][c] += q4_K_hs_dot(wr[row], y);
++            }
++        }
++    }
++
++    FOR_UNROLL (short c = 0; c < NC; c++) {
++        if (r1 + c >= args.ne11) {
++            break;
++        }
++        device float * dst_f32 = (device float *) dst + (int64_t)(r1 + c)*args.ne0;
++
++        for (int row = 0; row < NR0; ++row) {
++            const float sum_all = simd_sum(sumf[row][c]);
++            if (tiisg == 0 && first_row + row >= base_row) {
++                dst_f32[first_row + row] = sum_all;
++            }
++        }
++    }
++}
++
++#define Q4_K_MV_HS_W64(NC, NR0) \
++[[host_name("kernel_mul_mv_q4_K_f32_hs16_c" #NC "_r" #NR0 "_w64")]] \
++kernel void kernel_mul_mv_q4_K_f32_hs16_c##NC##_r##NR0##_w64( \
++        constant ggml_metal_kargs_mul_mv & args, \
++        device const char * src0, \
++        device const char * src1, \
++        device       char * dst, \
++        uint3  tgpig[[threadgroup_position_in_grid]], \
++        ushort tiisg[[thread_index_in_simdgroup]], \
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) { \
++    kernel_mul_mv_q4_K_f32_hs_w64_impl<NR0, NC>(args, src0, src1, dst, tgpig, tiisg, sgitg); \
++}
++
++#define Q4_K_MV_HS_W64_SET(NC) \
++Q4_K_MV_HS_W64(NC, 3) \
++Q4_K_MV_HS_W64(NC, 4) \
++Q4_K_MV_HS_W64(NC, 5)
++
++Q4_K_MV_HS_W64_SET(2)
++Q4_K_MV_HS_W64_SET(3)
++Q4_K_MV_HS_W64_SET(4)
++
+ // The same mat-vec for the other 256-weight blocks. A lane holds NQ weights of one group of a block: weights_func gives them as floats,
+ // ypos_func says where the activations that go with them start. NLB lanes cover a block.
+ 
+ inline void kq_dq_weights_q5_K_ds8(device const char * xb, short it, threadgroup const float * lut, thread float * w) {
+     const short ip = it/8;
+     const short ir = it%8;
+ 
+     float dl0, dl1, ml0, ml1;
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 1aab10062..e719892ed 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -14195,16 +14195,24 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     // q4_K with one column and enough rows for the kernel that scales sums, with a row tail
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 6661, 1, 768,  { 1, 1 }, { 1, 1 }));
+     // one column over rows of 8 blocks and more: full groups of eight blocks, with and without blocks left over, row counts that are no multiple of the rows a wave takes
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 4096, 1, 6656,  { 1, 1 }, { 1, 1 }));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 6656, 1, 4096,  { 1, 1 }, { 1, 1 }));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 2051, 1, 19968, { 1, 1 }, { 1, 1 }));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 2053, 1, 2304,  { 1, 1 }, { 1, 1 }));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 3001, 1, 3840,  { 1, 1 }, { 1, 1 }));
++    // the same shapes with 2 to 8 columns
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 2051, 2, 6656,  { 1, 1 }, { 1, 1 }));
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 2053, 3, 2304,  { 1, 1 }, { 1, 1 }));
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 3001, 3, 3840,  { 1, 1 }, { 1, 1 }));
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 2051, 4, 19968, { 1, 1 }, { 1, 1 }));
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 4096, 5, 1024,  { 1, 1 }, { 1, 1 }));
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 2049, 7, 768,   { 1, 1 }, { 1, 1 }));
++    test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 6661, 8, 768,   { 1, 1 }, { 1, 1 }));
+     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 8192, 1, 1024, { 2, 1 }, { 1, 1 }));
+ 
+     // q4_K with more columns than one mat-vec pass takes, with row and column tails
+     for (int n : {9, 10, 11, 12, 13, 15, 16, 17}) {
+         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 4096, n, 1024, { 1, 1 }, { 1, 1 }));
+         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, 1021, n, 768, { 1, 1 }, { 1, 1 }));
+     }
+     for (int n : {2, 3, 5, 7}) {
