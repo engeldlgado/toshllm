@@ -1114,6 +1114,7 @@
   "No models": "モデルなし",
   "No models yet": "まだモデルがありません",
   "No reasoning": "推論なし",
+  "No safe configuration fits at this context; lower the context.": "",
   "No saved errors": "保存されたエラーはありません",
   "No submissions yet.": "まだ送信はありません。",
   "No subtitles yet": "まだ字幕がありません",
