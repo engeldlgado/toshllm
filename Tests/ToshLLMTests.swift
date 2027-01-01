@@ -1266,6 +1266,62 @@ final class ServerSettingsTests: XCTestCase {
         XCTAssertEqual(refused.product?.unsupported?.requiredHostBytes, 11000000000)
     }
 
+    func testAutoMemoryUnsupportedReasonDoesNotBlameRAMWhenBothFit() throws {
+        let defaults = UserDefaults.standard
+        let previousLanguage = defaults.object(forKey: SettingsKeys.language)
+        defaults.set("en", forKey: SettingsKeys.language)
+        defer {
+            if let previousLanguage {
+                defaults.set(previousLanguage, forKey: SettingsKeys.language)
+            } else {
+                defaults.removeObject(forKey: SettingsKeys.language)
+            }
+        }
+
+        func makeUnsupported(reqHost: Int64, availHost: Int64, reqVram: Int64, availVram: Int64,
+                             limiting: String = "HOST_RAM", minArena: Double = 510,
+                             candidates: String = "[]") throws -> AutoMemoryPlan {
+            let json = #"{"plan_schema_version": 1, "product": {"mode": "PLAN_UNSUPPORTED", "mode_label_key": "plan.mode.unsupported", "reason": "NO_SAFE_FALLBACK", "warnings": [], "limits": ["VRAM_LIMIT", "NO_SAFE_FALLBACK"], "limiting_resource": "\#(limiting)", "fallback": {"selected": false, "type": "NONE"}, "memory": {"physical_bytes": 42949672960, "reclaimable_bytes": 29269831680, "projected_rss_bytes": 51232768, "projected_vram_bytes": 0}, "dmoe": {"expert_bank_bytes": 17112760320, "hot_bytes": 0, "warm_bytes": 0, "coverage": 0.0, "coverage_state": ""}, "runtime": {"context": 294912, "kv_type": "f16", "kv_bytes": 0, "ubatch": 512, "ncmoe_layers": 0}, "unsupported": {"required_host_bytes": \#(reqHost), "available_host_bytes": \#(availHost), "required_vram_bytes": \#(reqVram), "available_vram_bytes": \#(availVram)}}, "state": "UNSUPPORTED", "mode": "none", "reason": "no configuration fits", "fallback": "", "kv": "f16", "n_ctx": 294912, "ubatch": 512, "ncmoe": 0, "reserve_mib": 512, "arena_mib": 0, "min_arena_mib": \#(minArena), "projected_private_mib": 0, "projected_free_mib": 0, "vram_total_mib": 8176, "vram_free_mib": 7405, "host_required_mib": 0, "host_ram_mib": 40960, "host_available_mib": 33135, "host_reserve_mib": 10240, "bank_mib": 16320, "mlock": "required", "dispersion": "normal", "candidates": \#(candidates)}"#
+            return try XCTUnwrap(AutoMemoryPlan.decode(Data(json.utf8)))
+        }
+
+        // Real VRAM shortage
+        let vramShort = try makeUnsupported(reqHost: 18_726_912_000, availHost: 22_827_380_736,
+                                            reqVram: 8_049_917_952, availVram: 7_764_885_440)
+        XCTAssertEqual(AutoMemoryText.reason(vramShort),
+                       "No safe configuration: it needs ~7.5 GiB of VRAM and ~7.2 GiB is free.")
+
+        // Real RAM shortage
+        let ramShort = try makeUnsupported(reqHost: 11_000_000_000, availHost: 9_000_000_000,
+                                           reqVram: 5_000_000_000, availVram: 12_000_000_000)
+        XCTAssertTrue(AutoMemoryText.reason(ramShort).contains("of RAM and"))
+
+        // Unpatched engine included ineligible legacy+turbo4: both raw numbers fit, dmoe+turbo4 missed min_arena_mib
+        let dmoeShort = try makeUnsupported(
+            reqHost: 18_726_912_000, availHost: 22_827_380_736,
+            reqVram: 7_447_978_560, availVram: 7_764_885_440,
+            candidates: #"[{"name":"dmoe+turbo4","mode":"dmoe","kv":"turbo4","valid":false,"reason":"VRAM_LIMIT: arena 238 MiB under the useful minimum 510","ubatch":512,"ncmoe":0,"private_mib":6893,"free_mib":512,"arena_mib":238},{"name":"legacy+turbo4","mode":"legacy_offload","kv":"turbo4","valid":true,"reason":"40 layers of experts on the host","ubatch":512,"ncmoe":40,"private_mib":6591,"free_mib":814,"arena_mib":0}]"#
+        )
+        XCTAssertEqual(AutoMemoryText.reason(dmoeShort),
+                       "No safe configuration: it needs ~7.5 GiB of VRAM and ~7.2 GiB is free.")
+
+        // Both fit and dmoe arena is 0: falls back to VRAM margin wording without blaming RAM
+        let zeroArena = try makeUnsupported(
+            reqHost: 18_726_912_000, availHost: 22_827_380_736,
+            reqVram: 7_447_978_560, availVram: 7_764_885_440,
+            candidates: #"[{"name":"dmoe+q8_0","mode":"dmoe","kv":"q8_0","valid":false,"reason":"VRAM_LIMIT: arena 0 MiB under the useful minimum 510","ubatch":512,"ncmoe":0,"private_mib":8808,"free_mib":-1403,"arena_mib":0}]"#
+        )
+        XCTAssertEqual(AutoMemoryText.reason(zeroArena),
+                       "No configuration leaves a safe VRAM margin at this context; lower the context.")
+
+        // Both fit and no VRAM failure on non-legacy candidates: neutral wording (neither RAM nor VRAM blamed)
+        let neutral = try makeUnsupported(reqHost: 18_726_912_000, availHost: 22_827_380_736,
+                                          reqVram: 7_447_978_560, availVram: 7_764_885_440,
+                                          limiting: "WIRE", candidates: "[]")
+        XCTAssertEqual(AutoMemoryText.reason(neutral),
+                       "No safe configuration fits at this context; lower the context.")
+    }
+
     func testAgentToolsArgumentsAreEmittedExactlyOnce() {
         var settings = makeSettings()
         settings.jinja = false

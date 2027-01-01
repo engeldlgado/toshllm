@@ -1114,6 +1114,7 @@
   "No models": "Немає моделей",
   "No models yet": "Ще немає моделей",
   "No reasoning": "Без міркувань",
+  "No safe configuration fits at this context; lower the context.": "Жодна безпечна конфігурація не вміщується для такого контексту; зменшіть контекст.",
   "No saved errors": "Немає збережених помилок",
   "No submissions yet.": "Ще немає надісланих даних.",
   "No subtitles yet": "Субтитрів ще немає",

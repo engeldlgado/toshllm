@@ -1,0 +1,29 @@
+diff --git a/common/tosh-plan.cpp b/common/tosh-plan.cpp
+index 991968ae..d1e31140 100644
+--- a/common/tosh-plan.cpp
++++ b/common/tosh-plan.cpp
+@@ -1180,16 +1180,24 @@ bool tosh_plan_apply(common_params & params, tosh_plan * out) {
+     // product view: the mode, why it and not the preferred one, and what to watch
+     auto has_limit = [&](const char * l) { return std::find(p.limits.begin(), p.limits.end(), l) != p.limits.end(); };
+     if (sel == nullptr) {
+         p.plan_mode = TOSH_PLAN_MODE_UNSUPPORTED;
+         p.primary_reason = "NO_SAFE_FALLBACK";
+         bool vram_ok = false;
+         p.required_vram_mib = p.required_host_mib = 0;
+         for (const auto & c : p.candidates) {
++            // match pass 0-2 selection eligibility so unselectable candidates (e.g. legacy+turbo4
++            // or modes excluded by force/no_dmoe) cannot mask the real limiting resource
++            const bool selectable =
++                (c.mode == "full_gpu" && (force.empty() || force == "full")) ||
++                (c.mode == "dmoe" && !no_dmoe && (force.empty() || force == "dmoe")) ||
++                (c.mode == "legacy_offload" && (force.empty() || force == "legacy") && !kvs.empty() &&
++                 (c.kv == kvs[0] || (kvs.size() > 1 && c.kv == kvs[1])));
++            if (!selectable) continue;
+             if (c.need_vram_mib > 0 && (p.required_vram_mib == 0 || c.need_vram_mib < p.required_vram_mib)) p.required_vram_mib = c.need_vram_mib;
+             if (c.need_vram_mib > 0 && c.need_vram_mib <= p.vram_free_mib) {
+                 vram_ok = true;
+                 if (p.required_host_mib == 0 || c.need_host_mib < p.required_host_mib) p.required_host_mib = c.need_host_mib;
+             }
+         }
+         p.available_vram_mib = p.vram_free_mib;
+         p.available_host_mib = runtime ? std::min(p.effective_mib, p.lockable_mib + host_engine) : std::max(0.0, hi.available_mib - HOST_MARGIN_MIB);

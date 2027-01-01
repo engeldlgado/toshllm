@@ -1114,6 +1114,7 @@
   "No models": "没有模型",
   "No models yet": "还没有模型",
   "No reasoning": "不推理",
+  "No safe configuration fits at this context; lower the context.": "",
   "No saved errors": "没有已保存的错误",
   "No submissions yet.": "还没有提交记录。",
   "No subtitles yet": "还没有字幕",

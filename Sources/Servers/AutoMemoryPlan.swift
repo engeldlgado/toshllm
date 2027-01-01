@@ -274,11 +274,29 @@ enum AutoMemoryText {
         default:
             if let u = plan.product?.unsupported {
                 let need = { (b: Int64) in gib(Double(b)/1048576) }
-                s = u.requiredVramBytes > u.availableVramBytes
-                    ? t("No hay configuración segura: hace falta \(need(u.requiredVramBytes)) de VRAM y hay \(need(u.availableVramBytes)).",
-                        "No safe configuration: it needs \(need(u.requiredVramBytes)) of VRAM and \(need(u.availableVramBytes)) is free.")
-                    : t("No hay configuración segura: hace falta \(need(u.requiredHostBytes)) de RAM y ahora hay \(need(u.availableHostBytes)).",
-                        "No safe configuration: it needs \(need(u.requiredHostBytes)) of RAM and \(need(u.availableHostBytes)) is available now.")
+                if u.requiredVramBytes > u.availableVramBytes {
+                    s = t("No hay configuración segura: hace falta \(need(u.requiredVramBytes)) de VRAM y hay \(need(u.availableVramBytes)).",
+                          "No safe configuration: it needs \(need(u.requiredVramBytes)) of VRAM and \(need(u.availableVramBytes)) is free.")
+                } else if u.requiredHostBytes > u.availableHostBytes {
+                    s = t("No hay configuración segura: hace falta \(need(u.requiredHostBytes)) de RAM y ahora hay \(need(u.availableHostBytes)).",
+                          "No safe configuration: it needs \(need(u.requiredHostBytes)) of RAM and \(need(u.availableHostBytes)) is available now.")
+                } else if let best = plan.candidates.filter({
+                    $0.mode == "dmoe" && !$0.valid && $0.reason.hasPrefix("VRAM_LIMIT") && $0.arenaMib > 0
+                }).max(by: { $0.arenaMib < $1.arenaMib }),
+                          plan.minArenaMib > best.arenaMib,
+                          best.privateMib + best.freeMib > 0 {
+                    let availableMib = best.privateMib + best.freeMib
+                    let requiredMib = availableMib + (plan.minArenaMib - best.arenaMib)
+                    s = t("No hay configuración segura: hace falta \(gib(requiredMib)) de VRAM y hay \(gib(availableMib)).",
+                          "No safe configuration: it needs \(gib(requiredMib)) of VRAM and \(gib(availableMib)) is free.")
+                } else if plan.product?.limitingResource == "VRAM"
+                            || plan.candidates.contains(where: { $0.mode != "legacy_offload" && !$0.valid && $0.reason.hasPrefix("VRAM_LIMIT") }) {
+                    s = t("Ninguna configuración deja un margen de VRAM seguro con este contexto; reduce el contexto.",
+                          "No configuration leaves a safe VRAM margin at this context; lower the context.")
+                } else {
+                    s = t("Ninguna configuración segura cabe con este contexto; reduce el contexto.",
+                          "No safe configuration fits at this context; lower the context.")
+                }
             } else {
                 s = t("Ninguna configuración deja un margen de VRAM seguro con este contexto; reduce el contexto.",
                       "No configuration leaves a safe VRAM margin at this context; lower the context.")
