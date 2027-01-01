@@ -1,0 +1,96 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
+index 74b15cec..d98b11fd 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.cpp
++++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
+@@ -486,16 +486,20 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
+             float max_bias = 0.0f;
+ 
+             memcpy(&max_bias, (const float *) op->op_params + 1, sizeof(float));
+ 
+             return max_bias == 0.0f;
+         }
+         case GGML_OP_IM2COL_BACK:
+             return src0->type == GGML_TYPE_F32 && (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_F16);
++        case GGML_OP_GET_ROWS:
++            return src0->type != GGML_TYPE_TURBO2_0 &&
++                   src0->type != GGML_TYPE_TURBO3_0 &&
++                   src0->type != GGML_TYPE_TURBO4_0;
+         case GGML_OP_GET_ROWS_BACK:
+             return src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16;
+         case GGML_OP_OUT_PROD:
+             return (src0->type == GGML_TYPE_F32 ||
+                     ((src0->type == GGML_TYPE_F16 || ggml_is_quantized(src0->type)) && src0->ne[2] == src1->ne[2] && src0->ne[3] == src1->ne[3])) &&
+                 src1->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
+         case GGML_OP_CONV_2D:
+             return ggml_is_contiguous(op->src[0]) &&
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index e269ec84..296327fa 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -3371,17 +3371,20 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+         case GGML_OP_DUP:
+         case GGML_OP_CONT:
+             return ggml_metal_supports_cpy_type(op->src[0]->type, op->type);
+         case GGML_OP_SET:
+             return ggml_metal_supports_cpy_type(op->src[0]->type, op->type) &&
+                    ggml_metal_supports_cpy_type(op->src[1]->type, op->type);
+         case GGML_OP_GET_ROWS:
+             return op->src[0]->type != GGML_TYPE_TQ1_0 &&
+-                   !ggml_metal_type_is_ternary(op->src[0]->type);
++                   !ggml_metal_type_is_ternary(op->src[0]->type) &&
++                   op->src[0]->type != GGML_TYPE_TURBO2_0 &&
++                   op->src[0]->type != GGML_TYPE_TURBO3_0 &&
++                   op->src[0]->type != GGML_TYPE_TURBO4_0;
+         case GGML_OP_SET_ROWS:
+             {
+                 if (op->src[0]->type == GGML_TYPE_F16) {
+                     return op->type == GGML_TYPE_F16 ||
+                         op->type == GGML_TYPE_F8_E4M3;
+                 }
+ 
+                 if (op->src[0]->type == GGML_TYPE_BF16) {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index d8fef7e8..4bfc8c11 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -1625,16 +1625,17 @@ int ggml_metal_op_get_rows(ggml_metal_op_t ctx, int idx) {
+     GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
+     GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
+     GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
+     GGML_TENSOR_LOCALS(uint64_t, nb1, op->src[1], nb);
+     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
+     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
+ 
+     auto pipeline = ggml_metal_library_get_pipeline_get_rows(lib, op->src[0]->type);
++    GGML_ASSERT(pipeline.pipeline != nullptr && "unsupported tensor type for ggml_metal_op_get_rows");
+ 
+     ggml_metal_kargs_get_rows args = {
+         /*.ne00t =*/ ggml_is_quantized(op->src[0]->type) ? ne00/16 : ne00,
+         /*.ne00  =*/ ne00,
+         /*.nb01  =*/ nb01,
+         /*.nb02  =*/ nb02,
+         /*.nb03  =*/ nb03,
+         /*.ne10  =*/ ne10,
+diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
+index b917f4ec..f3916509 100644
+--- a/src/llama-memory-hybrid-idx.cpp
++++ b/src/llama-memory-hybrid-idx.cpp
+@@ -592,16 +592,18 @@ uint32_t llama_memory_hybrid_idx_context::get_n_stream() const {
+ 
+     return ns_ubatch[i_cur];
+ }
+ 
+ llama_memory_hybrid_idx_context::kpool_access::kpool_access(ggml_context * ctx, ggml_tensor * k, int64_t n_embd) : ctx(ctx) {
+     // rows are the per-token part (glm5-next: key | gate, qwen4exp: key), then the pooled key
+     const int64_t n_tok = k->ne[0] - n_embd;
+     GGML_ASSERT(n_tok > 0 && n_tok % n_embd == 0);
++    GGML_ASSERT(!ggml_is_quantized(k->type) ||
++            (n_tok % ggml_blck_size(k->type) == 0 && n_embd % ggml_blck_size(k->type) == 0));
+ 
+     const int64_t n_cells = k->ne[1]*k->ne[2];
+ 
+     // Pool indices can refer to other streams. Revisit these full-storage views if that changes:
+     // https://github.com/ggml-org/llama.cpp/pull/27773#discussion_r4130905603
+     key_gate = ggml_view_2d(ctx, k, n_tok,  n_cells, k->nb[1], 0);
+     pooled   = ggml_view_2d(ctx, k, n_embd, n_cells, k->nb[1], ggml_row_size(k->type, n_tok));
+ }
