@@ -1,0 +1,296 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 25dfad9e..e07052d9 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1972,16 +1972,25 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+                 if ((simd_width == 64 || TOSH_ENV("TOSH_MV_R8") != nullptr) && TOSH_ENV("TOSH_MV_R8_DISABLE") == nullptr) {
+                     nsg = 1;
+                     nr0 = 8;
+                     suffix = "_r8";
+                 } else {
+                     nsg = N_SG_Q2_K;
+                     nr0 = N_R0_Q2_K;
+                 }
++                // sixteen lanes per block with four rows per group: 14% to 41% off the decode
++                // matvec at every shape measured (248320 rows, 12288, 5120, 4096, 1024)
++                // TOSH_MV_Q2K_L16_DISABLE=1 restores the eight-row kernel
++                if (simd_width == 64 && TOSH_ENV("TOSH_MV_W64_DISABLE") == nullptr &&
++                    TOSH_ENV("TOSH_MV_Q2K_L16_DISABLE") == nullptr) {
++                    nsg    = 1;
++                    nr0    = 4;
++                    suffix = "_L16r4";
++                }
+                 // the 64-lane twin of this kernel lives in mul_mv_w64.metal
+                 if (simd_width == 64 && TOSH_ENV("TOSH_MV_W64_DISABLE") == nullptr) {
+                     w64 = true;
+                 }
+             } break;
+         case GGML_TYPE_Q3_K:
+             {
+                 // A 64-lane variant with thirty-two lanes per block and the mask tables derived
+@@ -2085,16 +2094,27 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+                     } else {
+                         nr0 = 4;
+                         suffix = "_r4";
+                     }
+                 } else {
+                     nsg = N_SG_Q6_K;
+                     nr0 = N_R0_Q6_K;
+                 }
++                // thirty-two lanes per block, two bytes of each array per lane: 3% to 21% off the
++                // wide kernel at every shape from 4096 rows up (5% at the 248320-row output layer).
++                // Small matrices want four rows per group (35% at 1024 rows). The eight-lane
++                // variant is slower than the wide kernel everywhere above that, so it stays off.
++                // TOSH_MV_Q6K_L32_DISABLE=1 restores the wide kernel
++                if (simd_width == 64 && TOSH_ENV("TOSH_MV_W64_DISABLE") == nullptr &&
++                    TOSH_ENV("TOSH_MV_Q6K_L32_DISABLE") == nullptr) {
++                    nsg    = 1;
++                    nr0    = ne01 <= 2048 ? 4 : 8;
++                    suffix = nr0 == 8 ? "_L32r8" : "_L32r4";
++                }
+                 // the 64-lane twin of this kernel lives in mul_mv_w64.metal
+                 if (simd_width == 64 && TOSH_ENV("TOSH_MV_W64_DISABLE") == nullptr) {
+                     w64 = true;
+                 }
+             } break;
+         case GGML_TYPE_IQ2_XXS:
+             {
+                 nsg = N_SG_IQ2_XXS;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
+index 7030a021..5dd49545 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
+@@ -462,31 +462,24 @@ void kernel_mul_mv_q6_K_f32_w64_wide_impl(
+         yl[16] = ya1.x; yl[17] = yb1.x; yl[18] = yc1.x; yl[19] = yd1.x;
+         yl[20] = ya1.y; yl[21] = yb1.y; yl[22] = yc1.y; yl[23] = yd1.y;
+         yl[24] = ya1.z; yl[25] = yb1.z; yl[26] = yc1.z; yl[27] = yd1.z;
+         yl[28] = ya1.w; yl[29] = yb1.w; yl[30] = yc1.w; yl[31] = yd1.w;
+ 
+         for (short row = 0; row < nr0; ++row) {
+             float4 sums = {0.f, 0.f, 0.f, 0.f};
+ 
+-            // eight bytes land aligned whenever the row stride is a multiple of eight; the
+-            // two-word fallback keeps the odd strides correct
+-            uint2 w1, w2, wh;
+-            if (FC_mul_mv_row8) {
+-                w1 = mv_ld_u32x2(q1);
+-                w2 = mv_ld_u32x2(q2);
+-                wh = mv_ld_u32x2(qh);
+-            } else {
+-                device const ushort * s1 = (device const ushort *) q1;
+-                device const ushort * s2 = (device const ushort *) q2;
+-                device const ushort * sh = (device const ushort *) qh;
+-                w1 = uint2((uint) s1[0] | ((uint) s1[1] << 16), (uint) s1[2] | ((uint) s1[3] << 16));
+-                w2 = uint2((uint) s2[0] | ((uint) s2[1] << 16), (uint) s2[2] | ((uint) s2[3] << 16));
+-                wh = uint2((uint) sh[0] | ((uint) sh[1] << 16), (uint) sh[2] | ((uint) sh[3] << 16));
+-            }
++            // the block is 210 bytes, so odd blocks sit two bytes off a word boundary;
++            // reading pairs of shorts is naturally aligned across all blocks
++            device const ushort * s1 = (device const ushort *) q1;
++            device const ushort * s2 = (device const ushort *) q2;
++            device const ushort * sh = (device const ushort *) qh;
++            const uint2 w1 = uint2((uint) s1[0] | ((uint) s1[1] << 16), (uint) s1[2] | ((uint) s1[3] << 16));
++            const uint2 w2 = uint2((uint) s2[0] | ((uint) s2[1] << 16), (uint) s2[2] | ((uint) s2[3] << 16));
++            const uint2 wh = uint2((uint) sh[0] | ((uint) sh[1] << 16), (uint) sh[2] | ((uint) sh[3] << 16));
+ 
+             FOR_UNROLL (short l = 0; l < 8; ++l) {
+                 const uint w = l < 4 ? 0 : 1;
+                 const short sft = 8*(l & 3);
+                 const uint8_t b1 = (uint8_t)((w ? w1.y : w1.x) >> sft);
+                 const uint8_t b2 = (uint8_t)((w ? w2.y : w2.x) >> sft);
+                 const uint8_t bh = (uint8_t)((w ? wh.y : wh.x) >> sft);
+ 
+@@ -2422,38 +2415,30 @@ void kernel_mul_mv_q6_K_f32_w64_impl(
+             yl[ 4] = vy0.y; yl[ 5] = vy1.y; yl[ 6] = vy2.y; yl[ 7] = vy3.y;
+             yl[ 8] = vy0.z; yl[ 9] = vy1.z; yl[10] = vy2.z; yl[11] = vy3.z;
+             yl[12] = vy0.w; yl[13] = vy1.w; yl[14] = vy2.w; yl[15] = vy3.w;
+         }
+ 
+         for (short row = 0; row < nr0; ++row) {
+             float4 sums = {0.f, 0.f, 0.f, 0.f};
+ 
+-            // the block is 210 bytes, so every other one sits two bytes off a word and a
+-            // card that requires natural alignment reads the wrong bytes; two shorts land
+-            // right on every block, and one word is fine where the row stride allows it
+-            uint w1 = 0, w2 = 0, wh = 0;
+-            if (FC_mul_mv_row8) {
+-                w1 = mv_ld_u32(q1);
+-                w2 = mv_ld_u32(q2);
+-                wh = mv_ld_u32(qh);
+-            } else if (FC_mul_mv_row4) {
+-                device const ushort * s1 = (device const ushort *) q1;
+-                device const ushort * s2 = (device const ushort *) q2;
+-                device const ushort * sh = (device const ushort *) qh;
+-
+-                w1 = (uint) s1[0] | ((uint) s1[1] << 16);
+-                w2 = (uint) s2[0] | ((uint) s2[1] << 16);
+-                wh = (uint) sh[0] | ((uint) sh[1] << 16);
+-            }
++            // the block is 210 bytes, so odd blocks sit two bytes off a word boundary;
++            // reading pairs of shorts is naturally aligned across all blocks
++            device const ushort * s1 = (device const ushort *) q1;
++            device const ushort * s2 = (device const ushort *) q2;
++            device const ushort * sh = (device const ushort *) qh;
++
++            const uint w1 = (uint) s1[0] | ((uint) s1[1] << 16);
++            const uint w2 = (uint) s2[0] | ((uint) s2[1] << 16);
++            const uint wh = (uint) sh[0] | ((uint) sh[1] << 16);
+ 
+             FOR_UNROLL (short l = 0; l < 4; ++l) {
+-                const uint8_t b1 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)(w1 >> (8*l)) : q1[l];
+-                const uint8_t b2 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)(w2 >> (8*l)) : q2[l];
+-                const uint8_t bh = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)(wh >> (8*l)) : qh[l];
++                const uint8_t b1 = (uint8_t)(w1 >> (8*l));
++                const uint8_t b2 = (uint8_t)(w2 >> (8*l));
++                const uint8_t bh = (uint8_t)(wh >> (8*l));
+ 
+                 sums[0] += yl[4*l + 0] * ((int8_t)((b1 & 0xF) | ((bh & kmask1) << 4)) - 32);
+                 sums[1] += yl[4*l + 1] * ((int8_t)((b2 & 0xF) | ((bh & kmask2) << 2)) - 32);
+                 sums[2] += yl[4*l + 2] * ((int8_t)((b1  >> 4) | ((bh & kmask3) << 0)) - 32);
+                 sums[3] += yl[4*l + 3] * ((int8_t)((b2  >> 4) | ((bh & kmask4) >> 2)) - 32);
+             }
+ 
+             sumf[row] += dh[0] * (sums[0] * sc[0] + sums[1] * sc[2] + sums[2] * sc[4] + sums[3] * sc[6]);
+@@ -2509,18 +2494,17 @@ void kernel_mul_mv_q6_K_f32_L8_w64_impl(
+     const uint64_t offset0 = first_row*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
+     const uint64_t offset1 =        r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
+ 
+     device const block_q6_K * x = (device const block_q6_K *) (src0 + offset0);
+     device const float     * yy = (device const float      *) (src1 + offset1);
+ 
+     float sumf[nr0] = { 0.f };
+ 
+-    // 16 lanes per block: four bytes per lane is what lets the three arrays be read
+-    // a word at a time, and it keeps four blocks in flight
++    // 8 lanes per block: eight bytes of each array per lane, read as two words
+     float yl[32];
+ 
+     // 16 threads per block-group; scale the group count with the SIMD width so ip stays
+     // in {0,1} on wave64 (NG = 2 on wave32, 4 on wave64).
+     const short NG  = FC_mul_mv_nw/8;
+     const short tid = tiisg%8;
+     const short ix  = tiisg/8;
+     const short ip  = tid/4;         // 0 or 1
+@@ -2557,42 +2541,33 @@ void kernel_mul_mv_q6_K_f32_L8_w64_impl(
+         yl[16] = ya1.x; yl[17] = yb1.x; yl[18] = yc1.x; yl[19] = yd1.x;
+         yl[20] = ya1.y; yl[21] = yb1.y; yl[22] = yc1.y; yl[23] = yd1.y;
+         yl[24] = ya1.z; yl[25] = yb1.z; yl[26] = yc1.z; yl[27] = yd1.z;
+         yl[28] = ya1.w; yl[29] = yb1.w; yl[30] = yc1.w; yl[31] = yd1.w;
+ 
+         for (short row = 0; row < nr0; ++row) {
+             float4 sums = {0.f, 0.f, 0.f, 0.f};
+ 
+-            // the block is 210 bytes, so every other one sits two bytes off a word and a
+-            // card that requires natural alignment reads the wrong bytes; two shorts land
+-            // right on every block, and one word is fine where the row stride allows it
+-            uint w1 = 0, w2 = 0, wh = 0;
+-            uint v1 = 0, v2 = 0, vh = 0;
+-            if (FC_mul_mv_row8) {
+-                w1 = mv_ld_u32(q1);
+-                w2 = mv_ld_u32(q2);
+-                wh = mv_ld_u32(qh);
+-                v1 = mv_ld_u32(q1 + 4);
+-                v2 = mv_ld_u32(q2 + 4);
+-                vh = mv_ld_u32(qh + 4);
+-            } else if (FC_mul_mv_row4) {
+-                device const ushort * s1 = (device const ushort *) q1;
+-                device const ushort * s2 = (device const ushort *) q2;
+-                device const ushort * sh = (device const ushort *) qh;
+-
+-                w1 = (uint) s1[0] | ((uint) s1[1] << 16);
+-                w2 = (uint) s2[0] | ((uint) s2[1] << 16);
+-                wh = (uint) sh[0] | ((uint) sh[1] << 16);
+-            }
++            // the block is 210 bytes, so odd blocks sit two bytes off a word boundary;
++            // reading pairs of shorts is naturally aligned across all blocks
++            device const ushort * s1 = (device const ushort *) q1;
++            device const ushort * s2 = (device const ushort *) q2;
++            device const ushort * sh = (device const ushort *) qh;
+ 
+-            FOR_UNROLL (short l = 0; l < 4; ++l) {
+-                const uint8_t b1 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)((l < 4 ? w1 : v1) >> (8*(l&3))) : q1[l];
+-                const uint8_t b2 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)((l < 4 ? w2 : v2) >> (8*(l&3))) : q2[l];
+-                const uint8_t bh = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)((l < 4 ? wh : vh) >> (8*(l&3))) : qh[l];
++            const uint w1 = (uint) s1[0] | ((uint) s1[1] << 16);
++            const uint w2 = (uint) s2[0] | ((uint) s2[1] << 16);
++            const uint wh = (uint) sh[0] | ((uint) sh[1] << 16);
++            const uint v1 = (uint) s1[2] | ((uint) s1[3] << 16);
++            const uint v2 = (uint) s2[2] | ((uint) s2[3] << 16);
++            const uint vh = (uint) sh[2] | ((uint) sh[3] << 16);
++
++            FOR_UNROLL (short l = 0; l < 8; ++l) {
++                const uint8_t b1 = (uint8_t)((l < 4 ? w1 : v1) >> (8*(l&3)));
++                const uint8_t b2 = (uint8_t)((l < 4 ? w2 : v2) >> (8*(l&3)));
++                const uint8_t bh = (uint8_t)((l < 4 ? wh : vh) >> (8*(l&3)));
+ 
+                 sums[0] += yl[4*l + 0] * ((int8_t)((b1 & 0xF) | ((bh & kmask1) << 4)) - 32);
+                 sums[1] += yl[4*l + 1] * ((int8_t)((b2 & 0xF) | ((bh & kmask2) << 2)) - 32);
+                 sums[2] += yl[4*l + 2] * ((int8_t)((b1  >> 4) | ((bh & kmask3) << 0)) - 32);
+                 sums[3] += yl[4*l + 3] * ((int8_t)((b2  >> 4) | ((bh & kmask4) >> 2)) - 32);
+             }
+ 
+             sumf[row] += dh[0] * (sums[0] * sc[0] + sums[1] * sc[2] + sums[2] * sc[4] + sums[3] * sc[6]);
+@@ -2648,18 +2623,17 @@ void kernel_mul_mv_q6_K_f32_L32_w64_impl(
+     const uint64_t offset0 = first_row*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
+     const uint64_t offset1 =        r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
+ 
+     device const block_q6_K * x = (device const block_q6_K *) (src0 + offset0);
+     device const float     * yy = (device const float      *) (src1 + offset1);
+ 
+     float sumf[nr0] = { 0.f };
+ 
+-    // 16 lanes per block: four bytes per lane is what lets the three arrays be read
+-    // a word at a time, and it keeps four blocks in flight
++    // 32 lanes per block: two bytes of each array per lane, one short
+     float yl[8];
+ 
+     // 16 threads per block-group; scale the group count with the SIMD width so ip stays
+     // in {0,1} on wave64 (NG = 2 on wave32, 4 on wave64).
+     const short NG  = FC_mul_mv_nw/32;
+     const short tid = tiisg%32;
+     const short ix  = tiisg/32;
+     const short ip  = tid/16;         // 0 or 1
+@@ -2686,34 +2660,26 @@ void kernel_mul_mv_q6_K_f32_L32_w64_impl(
+         const float2 yd = *(device const float2 *)(y + 96);
+ 
+         yl[0] = ya.x; yl[1] = yb.x; yl[2] = yc.x; yl[3] = yd.x;
+         yl[4] = ya.y; yl[5] = yb.y; yl[6] = yc.y; yl[7] = yd.y;
+ 
+         for (short row = 0; row < nr0; ++row) {
+             float4 sums = {0.f, 0.f, 0.f, 0.f};
+ 
+-            // the block is 210 bytes, so every other one sits two bytes off a word and a
+-            // card that requires natural alignment reads the wrong bytes; two shorts land
+-            // right on every block, and one word is fine where the row stride allows it
+-            uint w1 = 0, w2 = 0, wh = 0;
+-            if (FC_mul_mv_row4) {
+-                device const ushort * s1 = (device const ushort *) q1;
+-                device const ushort * s2 = (device const ushort *) q2;
+-                device const ushort * sh = (device const ushort *) qh;
+-
+-                w1 = (uint) s1[0];
+-                w2 = (uint) s2[0];
+-                wh = (uint) sh[0];
+-            }
++            // the block is 210 bytes, so odd blocks sit two bytes off a word boundary;
++            // reading one short is naturally aligned across all blocks
++            const ushort w1 = *(device const ushort *) q1;
++            const ushort w2 = *(device const ushort *) q2;
++            const ushort wh = *(device const ushort *) qh;
+ 
+-            FOR_UNROLL (short l = 0; l < 4; ++l) {
+-                const uint8_t b1 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)(w1 >> (8*l)) : q1[l];
+-                const uint8_t b2 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)(w2 >> (8*l)) : q2[l];
+-                const uint8_t bh = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)(wh >> (8*l)) : qh[l];
++            FOR_UNROLL (short l = 0; l < 2; ++l) {
++                const uint8_t b1 = (uint8_t)(w1 >> (8*l));
++                const uint8_t b2 = (uint8_t)(w2 >> (8*l));
++                const uint8_t bh = (uint8_t)(wh >> (8*l));
+ 
+                 sums[0] += yl[4*l + 0] * ((int8_t)((b1 & 0xF) | ((bh & kmask1) << 4)) - 32);
+                 sums[1] += yl[4*l + 1] * ((int8_t)((b2 & 0xF) | ((bh & kmask2) << 2)) - 32);
+                 sums[2] += yl[4*l + 2] * ((int8_t)((b1  >> 4) | ((bh & kmask3) << 0)) - 32);
+                 sums[3] += yl[4*l + 3] * ((int8_t)((b2  >> 4) | ((bh & kmask4) >> 2)) - 32);
+             }
+ 
+             sumf[row] += dh[0] * (sums[0] * sc[0] + sums[1] * sc[2] + sums[2] * sc[4] + sums[3] * sc[6]);
