@@ -1,0 +1,217 @@
+diff --git a/ggml/src/ggml-cpu/arch/x86/quants.c b/ggml/src/ggml-cpu/arch/x86/quants.c
+index 5b29088d..d964be74 100644
+--- a/ggml/src/ggml-cpu/arch/x86/quants.c
++++ b/ggml/src/ggml-cpu/arch/x86/quants.c
+@@ -6145,16 +6145,120 @@ ggml_vec_dot_multi_t ggml_get_vec_dot_multi(enum ggml_type type) {
+         case GGML_TYPE_Q8_0: return ggml_vec_dot_q8_0_q8_0_multi;
+         default: break;
+     }
+ #endif
+     GGML_UNUSED(type);
+     return NULL;
+ }
+ 
++// IQ4_XS in the same shape: the 4-bit values are table lookups (kvalues_iq4nl) and the per-32-value
++// scale is a 6-bit signed value split between scales_l and scales_h, so the batch shares the table
++// lookups and the scale unpack, and keeps one i32 accumulator per token. The four-token run is
++// included because a routed expert at a small ubatch only sees that many rows.
++//
++// The file's mul_add_epi8_sse sits under its AVX guard in this tree, so the SSE build needs its own.
++#if defined(__SSE4_1__) && !defined(__AVX__)
++static inline __m128i iq4_madd_epi8_sse(const __m128i x, const __m128i y) {
++    return _mm_maddubs_epi16(_mm_sign_epi8(x, x), _mm_sign_epi8(y, x));
++}
++#endif
++
++#define IQ4_XS_TOKENS_RUN(BW)                                                                      \
++    for (; t + BW <= nt; t += BW) {                                                                \
++        __m128i acc[BW];                                                                           \
++        __m128  facc[BW];                                                                          \
++        for (int u = 0; u < BW; ++u) {                                                             \
++            acc[u]  = _mm_setzero_si128();                                                         \
++            facc[u] = _mm_setzero_ps();                                                            \
++        }                                                                                          \
++        for (int ibl = 0; ibl < nb; ++ibl) {                                                       \
++            const block_iq4_xs * GGML_RESTRICT b = (const block_iq4_xs *) vx + ibl;                \
++            const uint8_t * GGML_RESTRICT qs = b->qs;                                              \
++            uint16_t sh = b->scales_h;                                                             \
++            const block_q8_K * GGML_RESTRICT y[BW];                                                \
++            const int8_t * GGML_RESTRICT q8[BW];                                                   \
++            for (int u = 0; u < BW; ++u) {                                                         \
++                y[u]  = (const block_q8_K *) ((const char *) vy + (t + u)*hy) + ibl;               \
++                q8[u] = y[u]->qs;                                                                  \
++            }                                                                                      \
++            for (int ib = 0; ib < QK_K/32; ib += 2) {                                              \
++                const __m128i q4bits_1 = _mm_loadu_si128((const __m128i *) qs); qs += 16;          \
++                const __m128i q4bits_2 = _mm_loadu_si128((const __m128i *) qs); qs += 16;          \
++                const __m128i q4b_1_0 = _mm_shuffle_epi8(values128, _mm_and_si128(q4bits_1, m4b)); \
++                const __m128i q4b_1_1 = _mm_shuffle_epi8(values128,                                \
++                        _mm_and_si128(_mm_srli_epi16(q4bits_1, 4), m4b));                          \
++                const __m128i q4b_2_0 = _mm_shuffle_epi8(values128, _mm_and_si128(q4bits_2, m4b)); \
++                const __m128i q4b_2_1 = _mm_shuffle_epi8(values128,                                \
++                        _mm_and_si128(_mm_srli_epi16(q4bits_2, 4), m4b));                          \
++                const int16_t ls1 = ((b->scales_l[ib/2] & 0xf) | ((sh << 4) & 0x30)) - 32;         \
++                const int16_t ls2 = ((b->scales_l[ib/2] >>  4) | ((sh << 2) & 0x30)) - 32;         \
++                sh >>= 4;                                                                          \
++                const __m128i s1 = _mm_set1_epi16(ls1);                                            \
++                const __m128i s2 = _mm_set1_epi16(ls2);                                            \
++                for (int u = 0; u < BW; ++u) {                                                      \
++                    const __m128i q8b_1_0 = _mm_loadu_si128((const __m128i *) q8[u]); q8[u] += 16;  \
++                    const __m128i q8b_1_1 = _mm_loadu_si128((const __m128i *) q8[u]); q8[u] += 16;  \
++                    const __m128i q8b_2_0 = _mm_loadu_si128((const __m128i *) q8[u]); q8[u] += 16;  \
++                    const __m128i q8b_2_1 = _mm_loadu_si128((const __m128i *) q8[u]); q8[u] += 16;  \
++                    __m128i p = _mm_madd_epi16(iq4_madd_epi8_sse(q4b_1_0, q8b_1_0), s1);            \
++                    p = _mm_add_epi32(p, _mm_madd_epi16(iq4_madd_epi8_sse(q4b_1_1, q8b_1_1), s1));  \
++                    p = _mm_add_epi32(p, _mm_madd_epi16(iq4_madd_epi8_sse(q4b_2_0, q8b_2_0), s2));  \
++                    p = _mm_add_epi32(p, _mm_madd_epi16(iq4_madd_epi8_sse(q4b_2_1, q8b_2_1), s2));  \
++                    acc[u] = _mm_add_epi32(acc[u], p);                                             \
++                }                                                                                  \
++            }                                                                                      \
++            for (int u = 0; u < BW; ++u) {                                                         \
++                facc[u] = _mm_add_ps(facc[u],                                                      \
++                        _mm_mul_ps(_mm_set1_ps(GGML_CPU_FP16_TO_FP32(b->d) * y[u]->d),             \
++                                   _mm_cvtepi32_ps(acc[u])));                                      \
++                acc[u] = _mm_setzero_si128();                                                      \
++            }                                                                                      \
++        }                                                                                          \
++        for (int u = 0; u < BW; ++u) {                                                             \
++            __m128 a = facc[u];                                                                    \
++            a = _mm_add_ps(a, _mm_movehl_ps(a, a));                                                \
++            a = _mm_add_ss(a, _mm_movehdup_ps(a));                                                 \
++            *(float *) ((char *) s + (t + u)*hs) = _mm_cvtss_f32(a);                               \
++        }                                                                                          \
++    }
++
++void ggml_mul_mat_iq4_xs_q8_K_tokens(int n, float * GGML_RESTRICT s, size_t hs,
++        const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, size_t hy, int nt) {
++    assert(n % QK_K == 0);
++    assert(nt > 0);
++
++    const int nb = n / QK_K;
++
++#if defined(__SSE4_1__) && !defined(__AVX__)
++
++    const __m128i values128 = _mm_loadu_si128((const __m128i *) kvalues_iq4nl);
++    const __m128i m4b = _mm_set1_epi8(0x0f);
++
++    int t = 0;
++    IQ4_XS_TOKENS_RUN(8)
++    IQ4_XS_TOKENS_RUN(4)
++
++    for (; t < nt; ++t) {
++        ggml_vec_dot_iq4_xs_q8_K(n, (float *) ((char *) s + t*hs), 0, vx, 0,
++                (const char *) vy + t*hy, 0, 1);
++    }
++
++#else
++
++    for (int t = 0; t < nt; ++t) {
++        ggml_vec_dot_iq4_xs_q8_K(n, (float *) ((char *) s + t*hs), 0, vx, 0,
++                (const char *) vy + t*hy, 0, 1);
++    }
++
++#endif
++}
++
++#undef IQ4_XS_TOKENS_RUN
++
+ // Tokens per shared decode. Measured, not guessed: 4 gives 18.45, 8 gives 20.35, 12 gives 18.55 and
+ // 16 gives 17.42 pp512 on the 4B checkpoint, because eight i32x4 plus eight float accumulators is
+ // what a 16-XMM machine holds before the tile starts spilling.
+ #define GGML_QK_TOKENS_BATCH 8
+ 
+ //
+ // Token-batched K-quant dots, second form. The first one (arm tok8) reduced each block's four i32
+ // lanes to a scalar and added that into a float per token; the reduction chain (shuffle, add, shuffle,
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index 274ce6c7..96622e90 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -1304,20 +1304,22 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+     // weight-side state (nibble decode, 6-bit scale/min unpack, the fp16 super-block conversion) for
+     // every one of those tokens. Passing the run to a single call shares that work; on a machine with
+     // only 128-bit registers the sharing is most of what is left to win here.
+     //
+     // Restricted to the plain shape - no head broadcast, one output per (row, token) - so that every
+     // other case still runs the general loops below. Activation rows are strided by src1_col_stride,
+     // which is row_size once src1 has been packed into wdata and nb11 when it is already vec_dot_type.
+     if (!params->use_ref && num_rows_per_vec_dot == 1 && ne02 == 1 && ne03 == 1 &&
+-            ne12 == 1 && ne13 == 1 && ir1_end - ir1_start >= GGML_QK_TOKENS_MIN &&
++            ne12 == 1 && ne13 == 1 &&
++            ir1_end - ir1_start >= (type == GGML_TYPE_IQ4_XS ? 4 : GGML_QK_TOKENS_MIN) &&
+             nb00 == (size_t) ggml_type_size(type) &&
+             (type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_K ||
+-             type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K)) {
++             type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K ||
++             type == GGML_TYPE_IQ4_XS)) {
+ 
+         const char * GGML_RESTRICT y0 = (const char *) wdata + ir1_start * src1_col_stride;
+         const int ntok = ir1_end - ir1_start;
+ 
+         for (int64_t ir0 = ir0_start; ir0 < ir0_end; ++ir0) {
+             float * GGML_RESTRICT drow =
+                 (float *) ((char *) dst->data + ir0 * nb0 + ir1_start * nb1);
+             const char * GGML_RESTRICT xrow =
+@@ -1328,16 +1330,19 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+                     ggml_mul_mat_q3_K_q8_K_tokens(ne00, drow, nb1, xrow, y0, src1_col_stride, ntok);
+                 break;
+                 case GGML_TYPE_Q4_K:
+                     ggml_mul_mat_q4_K_q8_K_tokens(ne00, drow, nb1, xrow, y0, src1_col_stride, ntok);
+                 break;
+                 case GGML_TYPE_Q5_K:
+                     ggml_mul_mat_q5_K_q8_K_tokens(ne00, drow, nb1, xrow, y0, src1_col_stride, ntok);
+                 break;
++                case GGML_TYPE_IQ4_XS:
++                    ggml_mul_mat_iq4_xs_q8_K_tokens(ne00, drow, nb1, xrow, y0, src1_col_stride, ntok);
++                break;
+                 default:
+                     ggml_mul_mat_q6_K_q8_K_tokens(ne00, drow, nb1, xrow, y0, src1_col_stride, ntok);
+                 break;
+             }
+         }
+ 
+         return;
+     }
+diff --git a/ggml/src/ggml-cpu/quants.c b/ggml/src/ggml-cpu/quants.c
+index 45b225ad..051e699c 100644
+--- a/ggml/src/ggml-cpu/quants.c
++++ b/ggml/src/ggml-cpu/quants.c
+@@ -1538,9 +1538,16 @@ void ggml_mul_mat_q5_K_q8_K_tokens(int n, float * GGML_RESTRICT s, size_t hs,
+ 
+ void ggml_mul_mat_q3_K_q8_K_tokens(int n, float * GGML_RESTRICT s, size_t hs,
+         const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, size_t hy, int nt) {
+     for (int t = 0; t < nt; ++t) {
+         ggml_vec_dot_q3_K_q8_K(n, (float *) ((char *) s + t*hs), 0, vx, 0,
+                 (const char *) vy + t*hy, 0, 1);
+     }
+ }
++void ggml_mul_mat_iq4_xs_q8_K_tokens(int n, float * GGML_RESTRICT s, size_t hs,
++        const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, size_t hy, int nt) {
++    for (int t = 0; t < nt; ++t) {
++        ggml_vec_dot_iq4_xs_q8_K(n, (float *) ((char *) s + t*hs), 0, vx, 0,
++                (const char *) vy + t*hy, 0, 1);
++    }
++}
+ #endif
+diff --git a/ggml/src/ggml-cpu/quants.h b/ggml/src/ggml-cpu/quants.h
+index e84e0533..37175fa8 100644
+--- a/ggml/src/ggml-cpu/quants.h
++++ b/ggml/src/ggml-cpu/quants.h
+@@ -69,16 +69,17 @@ void ggml_vec_dot_q6_K_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const voi
+ 
+ // One weight row against a run of nt activation rows: s[t*hs] = dot(x, y + t*hy). Prompt processing is
+ // this shape (a whole ubatch of tokens per weight row), and the weight-side decode of a block is shared
+ // instead of repeated per token - see the comment on the x86 implementation.
+ void ggml_mul_mat_q4_K_q8_K_tokens(int n, float * GGML_RESTRICT s, size_t hs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, size_t hy, int nt);
+ void ggml_mul_mat_q6_K_q8_K_tokens(int n, float * GGML_RESTRICT s, size_t hs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, size_t hy, int nt);
+ void ggml_mul_mat_q5_K_q8_K_tokens(int n, float * GGML_RESTRICT s, size_t hs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, size_t hy, int nt);
+ void ggml_mul_mat_q3_K_q8_K_tokens(int n, float * GGML_RESTRICT s, size_t hs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, size_t hy, int nt);
++void ggml_mul_mat_iq4_xs_q8_K_tokens(int n, float * GGML_RESTRICT s, size_t hs, const void * GGML_RESTRICT vx, const void * GGML_RESTRICT vy, size_t hy, int nt);
+ 
+ 
+ void ggml_vec_dot_tq1_0_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_tq2_0_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ 
+ void ggml_vec_dot_iq2_xxs_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_iq2_xs_q8_K (int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
+ void ggml_vec_dot_iq2_s_q8_K  (int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc);
