@@ -1,0 +1,65 @@
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
+index 8c4f0863..3e1c2739 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
+@@ -397,17 +397,17 @@ kernel void kernel_mul_mm(
+ 
+         if (FC_mul_mm_manual) {
+             // packed rank-1 updates on (k, k+1) pairs, flushed to float once per NK. The
+             // accumulator is half for weights; attention products overflow it, so those use float.
+             if (FC_mul_mm_acc_f32) {
+                 vec<float,2> pacc[NLR][4];
+                 for (short rr = 0; rr < NLR; rr++) { for (short cc = 0; cc < 4; cc++) { pacc[rr][cc] = 0; } }
+ 
+-                for (short ik = 0; ik < NK/8; ik++) {
++                FOR_UNROLL (short ik = 0; ik < NK/8; ik++) {
+                     FOR_UNROLL (short k = 0; k < 8; k += 2) {
+                         vec<S0,2> av[NLR];
+                         vec<S1,2> bv[4];
+                         for (short rr = 0; rr < NLR; rr++) {
+                             av[rr] = *(threadgroup const vec<S0,2> *)(lsma + 64*rr + 8*lr + k);
+                         }
+                         for (short cc = 0; cc < 4; cc++) {
+                             const short col = lc + 4*cc;
+@@ -969,17 +969,17 @@ kernel void kernel_mul_mm_id(
+         // load matrices from threadgroup memory and conduct outer products
+         threadgroup const S0 * lsma = (sa + (NLR == 8 ? 0 : 4*64*(vsg%2)));
+         threadgroup const S1 * lsmb = (sb + 2*64*(NLR == 8 ? vsg : vsg/2));
+ 
+         constexpr short bstride = (NLR == 8 ? 8 : 4)*64;
+ 
+         if (FC_mul_mm_manual && sg_live) {
+             if (FC_mul_mm_acc_f32) {
+-                for (short ik = 0; ik < NK/8; ik++) {
++                FOR_UNROLL (short ik = 0; ik < NK/8; ik++) {
+                     // packed rank-1 updates on (k, k+1) pairs: half the instructions of the
+                     // scalar loop; partials flush to float every 8-deep slice for precision
+                     vec<float,2> pacc[NLR][4];
+ 
+                     FOR_UNROLL (short k = 0; k < 8; k += 2) {
+                         vec<S0,2> av[NLR];
+                         vec<S1,2> bv[4];
+                         for (short rr = 0; rr < NLR; rr++) {
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_w64.metal b/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
+index d0ecb2fc..1635f8fe 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_w64.metal
+@@ -1049,17 +1049,17 @@ static inline void mw_tile(
+         // the next panel's loads are issued before the fma loop below and decoded after it, so the
+         // memory wait lands behind the arithmetic instead of in front of it
+         if (more) {
+             if (SP) mw_issue_a4(wrow, (i + 1)*MW_KT, (((i + 1) & (MW_QK_K/MW_KT - 1)) == 0), rawH, rawV);
+             else    mw_load_a<QT>(wrow, (i + 1)*MW_KT, rowok, dsc, dbia, qa);
+             mw_load_b(abase, args.nb11, r1, (i + 1)*MW_KT, bcol0, bkg, ne1, bq);
+         }
+ 
+-        #pragma unroll
++        #pragma unroll 8
+         for (int k = 0; k < MW_KT; k++) {
+             const float4 av_lo = *(threadgroup const float4 *) (sa + k*64 + row0);
+             const float4 av_hi = *(threadgroup const float4 *) (sa + k*64 + row0 + 4);
+             #pragma unroll
+             for (int g = 0; g < MW_NCOLS/4; g++) {
+                 const float4 b = *(threadgroup const float4 *) (sb + k*MW_TW + col0 + 4*g);
+                 acc_lo[4*g + 0] += av_lo*b.x;  acc_hi[4*g + 0] += av_hi*b.x;
+                 acc_lo[4*g + 1] += av_lo*b.y;  acc_hi[4*g + 1] += av_hi*b.y;
