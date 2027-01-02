@@ -1241,8 +1241,41 @@ final class ServerSettingsTests: XCTestCase {
     }
 
     func testContextChoicesFollowTheModel() {
-        XCTAssertEqual(ServerSettings.contextChoices(modelPath: "/nonexistent.gguf").last, 1048576)
+        let fallback = ServerSettings.contextChoices(modelPath: "/nonexistent.gguf")
+        XCTAssertEqual(fallback, [
+            4096, 8192, 16384, 32768, 65536, 98304,
+            131072, 163840, 196608, 229376,
+            262144, 294912, 327680, 360448, 393216, 425984, 458752, 491520,
+            524288, 655360, 786432, 917504, 1048576,
+        ])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 131072, from: 8192),
+                       [8192, 16384, 32768, 65536, 98304, 131072])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 262144, from: 8192),
+                       [8192, 16384, 32768, 65536, 98304, 131072, 163840, 196608, 229376, 262144])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 524288, from: 262144),
+                       [262144, 294912, 327680, 360448, 393216, 425984, 458752, 491520, 524288])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 1048576, from: 524288),
+                       [524288, 655360, 786432, 917504, 1048576])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 200000, from: 65536),
+                       [65536, 98304, 131072, 163840, 196608, 200000])
+        XCTAssertEqual(ServerSettings.contextChoices(trained: 0, from: 8192), [8192])
+
+        XCTAssertEqual(ServerSettings.contextLabel(98304), "96k")
+        XCTAssertEqual(ServerSettings.contextLabel(163840), "160k")
+        XCTAssertEqual(ServerSettings.contextLabel(196608), "192k")
+        XCTAssertEqual(ServerSettings.contextLabel(229376), "224k")
         XCTAssertEqual(ServerSettings.contextLabel(262144), "256k")
+        XCTAssertEqual(ServerSettings.contextLabel(294912), "288k")
+        XCTAssertEqual(ServerSettings.contextLabel(327680), "320k")
+        XCTAssertEqual(ServerSettings.contextLabel(360448), "352k")
+        XCTAssertEqual(ServerSettings.contextLabel(393216), "384k")
+        XCTAssertEqual(ServerSettings.contextLabel(425984), "416k")
+        XCTAssertEqual(ServerSettings.contextLabel(458752), "448k")
+        XCTAssertEqual(ServerSettings.contextLabel(491520), "480k")
+        XCTAssertEqual(ServerSettings.contextLabel(524288), "512k")
+        XCTAssertEqual(ServerSettings.contextLabel(655360), "640k")
+        XCTAssertEqual(ServerSettings.contextLabel(786432), "768k")
+        XCTAssertEqual(ServerSettings.contextLabel(917504), "896k")
         XCTAssertEqual(ServerSettings.contextLabel(1048576), "1M")
     }
 
