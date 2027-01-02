@@ -1,0 +1,128 @@
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
+index 87d6030a..66e3e9f8 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv_w64.metal
+@@ -1537,45 +1537,47 @@
+     const short is = (16*ir)/16; // 0 or 1
+ 
+     device const float * y4 = y + ix * QK_K + 128 * iq + 16 * ir;
+ 
+     for (int ib = ix; ib < nb; ib += nbi) {
+         float4 sumy = {0.f, 0.f, 0.f, 0.f};
+         for (short i = 0; i < 16; ++i) {
+             yl[i+ 0] = y4[i+ 0]; sumy[0] += yl[i+ 0];
+-            yl[i+16] = y4[i+32]; sumy[1] += yl[i+ 8];
+-            yl[i+32] = y4[i+64]; sumy[2] += yl[i+16];
+-            yl[i+48] = y4[i+96]; sumy[3] += yl[i+24];
++            yl[i+16] = y4[i+32]; sumy[1] += yl[i+16];
++            yl[i+32] = y4[i+64]; sumy[2] += yl[i+32];
++            yl[i+48] = y4[i+96]; sumy[3] += yl[i+48];
+         }
+ 
+         // widen to int before the pointer math: short offsets into a device base miscompile on AMD
+         device const uint8_t  * sc = (device const uint8_t  *)x[ib].scales + (8 * (int) iq + (int) is);
+         device const uint16_t * qs = (device const uint16_t *)x[ib].qs + (16 * (int) iq + 8 * (int) ir);
+         device const half     * dh = &x[ib].d;
+ 
+         for (short row = 0; row < nr0; row++) {
+             float4 acc1 = {0.f, 0.f, 0.f, 0.f};
+             float4 acc2 = {0.f, 0.f, 0.f, 0.f};
+-            // the four shorts this lane reads are contiguous, so an aligned stride turns
+-            // them into two words
++            // block_q2_K is 84 bytes (84 % 8 == 4), so odd blocks are only 4-byte aligned;
++            // read the eight contiguous shorts as four 32-bit words via mv_ld_u32
+             ushort qw[8];
+             if (FC_mul_mv_row8) {
+-                const uint2 t = *(device const uint2 *)qs;
+-                qw[0] = (ushort)(t.x); qw[1] = (ushort)(t.x >> 16);
+-                qw[2] = (ushort)(t.y); qw[3] = (ushort)(t.y >> 16);
++                FOR_UNROLL (short k = 0; k < 4; ++k) {
++                    const uint t = mv_ld_u32(qs + 2*k);
++                    qw[2*k + 0] = (ushort) t;
++                    qw[2*k + 1] = (ushort) (t >> 16);
++                }
+             } else {
+                 for (short k = 0; k < 8; ++k) qw[k] = qs[k];
+             }
+ 
+             for (short i = 0; i < 16; i += 2) {
+                 acc1[0] += yl[i+ 0] * (qw[i/2] & 0x0003);
+                 acc2[0] += yl[i+ 1] * (qw[i/2] & 0x0300);
+-                acc1[1] += yl[i+32] * (qw[i/2] & 0x000c);
+-                acc2[1] += yl[i+33] * (qw[i/2] & 0x0c00);
++                acc1[1] += yl[i+16] * (qw[i/2] & 0x000c);
++                acc2[1] += yl[i+17] * (qw[i/2] & 0x0c00);
+                 acc1[2] += yl[i+32] * (qw[i/2] & 0x0030);
+                 acc2[2] += yl[i+33] * (qw[i/2] & 0x3000);
+                 acc1[3] += yl[i+48] * (qw[i/2] & 0x00c0);
+                 acc2[3] += yl[i+49] * (qw[i/2] & 0xc000);
+             }
+             float dall = dh[0];
+             float dmin = dh[1] * 1.f/16.f;
+             sumf[row] += dall * ((acc1[0] + 1.f/256.f * acc2[0]) * (sc[0] & 0xF) * 1.f/ 1.f +
+@@ -1648,19 +1650,19 @@
+     const short is = (4*ir)/16; // 0 or 1
+ 
+     device const float * y4 = y + ix * QK_K + 128 * iq + 4 * ir;
+ 
+     for (int ib = ix; ib < nb; ib += nbi) {
+         float4 sumy = {0.f, 0.f, 0.f, 0.f};
+         for (short i = 0; i < 4; ++i) {
+             yl[i+ 0] = y4[i+ 0]; sumy[0] += yl[i+ 0];
+-            yl[i+ 4] = y4[i+32]; sumy[1] += yl[i+ 8];
+-            yl[i+ 8] = y4[i+64]; sumy[2] += yl[i+16];
+-            yl[i+12] = y4[i+96]; sumy[3] += yl[i+24];
++            yl[i+ 4] = y4[i+32]; sumy[1] += yl[i+ 4];
++            yl[i+ 8] = y4[i+64]; sumy[2] += yl[i+ 8];
++            yl[i+12] = y4[i+96]; sumy[3] += yl[i+12];
+         }
+ 
+         // widen to int before the pointer math: short offsets into a device base miscompile on AMD
+         device const uint8_t  * sc = (device const uint8_t  *)x[ib].scales + (8 * (int) iq + (int) is);
+         device const uint16_t * qs = (device const uint16_t *)x[ib].qs + (16 * (int) iq + 2 * (int) ir);
+         device const half     * dh = &x[ib].d;
+ 
+         for (short row = 0; row < nr0; row++) {
+@@ -1938,19 +1940,22 @@
+             } else if (FC_mul_mv_row4) {
+                 device const ushort * s1 = (device const ushort *) q1;
+                 device const ushort * s2 = (device const ushort *) q2;
+                 device const ushort * sh = (device const ushort *) qh;
+ 
+                 w1 = (uint) s1[0] | ((uint) s1[1] << 16);
+                 w2 = (uint) s2[0] | ((uint) s2[1] << 16);
+                 wh = (uint) sh[0] | ((uint) sh[1] << 16);
++                v1 = (uint) s1[2] | ((uint) s1[3] << 16);
++                v2 = (uint) s2[2] | ((uint) s2[3] << 16);
++                vh = (uint) sh[2] | ((uint) sh[3] << 16);
+             }
+ 
+-            FOR_UNROLL (short l = 0; l < 4; ++l) {
++            FOR_UNROLL (short l = 0; l < 8; ++l) {
+                 const uint8_t b1 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)((l < 4 ? w1 : v1) >> (8*(l&3))) : q1[l];
+                 const uint8_t b2 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)((l < 4 ? w2 : v2) >> (8*(l&3))) : q2[l];
+                 const uint8_t bh = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)((l < 4 ? wh : vh) >> (8*(l&3))) : qh[l];
+ 
+                 sums[0] += yl[4*l + 0] * ((int8_t)((b1 & 0xF) | ((bh & kmask1) << 4)) - 32);
+                 sums[1] += yl[4*l + 1] * ((int8_t)((b2 & 0xF) | ((bh & kmask2) << 2)) - 32);
+                 sums[2] += yl[4*l + 2] * ((int8_t)((b1  >> 4) | ((bh & kmask3) << 0)) - 32);
+                 sums[3] += yl[4*l + 3] * ((int8_t)((b2  >> 4) | ((bh & kmask4) >> 2)) - 32);
+@@ -2060,17 +2065,17 @@
+                 device const ushort * s2 = (device const ushort *) q2;
+                 device const ushort * sh = (device const ushort *) qh;
+ 
+                 w1 = (uint) s1[0];
+                 w2 = (uint) s2[0];
+                 wh = (uint) sh[0];
+             }
+ 
+-            FOR_UNROLL (short l = 0; l < 4; ++l) {
++            FOR_UNROLL (short l = 0; l < 2; ++l) {
+                 const uint8_t b1 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)(w1 >> (8*l)) : q1[l];
+                 const uint8_t b2 = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)(w2 >> (8*l)) : q2[l];
+                 const uint8_t bh = (FC_mul_mv_row4 || FC_mul_mv_row8) ? (uint8_t)(wh >> (8*l)) : qh[l];
+ 
+                 sums[0] += yl[4*l + 0] * ((int8_t)((b1 & 0xF) | ((bh & kmask1) << 4)) - 32);
+                 sums[1] += yl[4*l + 1] * ((int8_t)((b2 & 0xF) | ((bh & kmask2) << 2)) - 32);
+                 sums[2] += yl[4*l + 2] * ((int8_t)((b1  >> 4) | ((bh & kmask3) << 0)) - 32);
+                 sums[3] += yl[4*l + 3] * ((int8_t)((b2  >> 4) | ((bh & kmask4) >> 2)) - 32);
